@@ -1,0 +1,14 @@
+services:
+  - type: web
+    name: sappler-xau4hr
+    runtime: node
+    plan: free
+    buildCommand: npm install --include=dev && npm run build
+    startCommand: npx tsx server.ts
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: TWELVE_DATA_API_KEY
+        sync: false
+      - key: METALFLOW_API_KEY
+        sync: false

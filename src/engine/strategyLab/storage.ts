@@ -1,0 +1,241 @@
+import {
+  DEFAULT_ECN_COST_PROFILE,
+  createExperiment001Preset,
+  createExperiment001StrictVariant,
+  createInitialPaperTradingState,
+} from './presets';
+import type {
+  ArchivedBacktestSnapshot,
+  ExecutionCostProfile,
+  JournalEntry,
+  JournalScreenshot,
+  PaperTradingState,
+  StrategyLabBackupEnvelope,
+  StrategyVersion,
+} from './types';
+
+export const STRATEGY_LAB_STORAGE_KEY = 'xau4hr_strategy_lab_v1';
+export const MAX_ARCHIVED_BACKTEST_SNAPSHOTS = 40;
+
+export interface PersistedStrategyLabState {
+  strategies: StrategyVersion[];
+  paperState: PaperTradingState;
+  journalEntries: JournalEntry[];
+  defaultCostProfile: ExecutionCostProfile;
+  backtestArchive: ArchivedBacktestSnapshot[];
+}
+
+export function buildDefaultStrategyLabState(): PersistedStrategyLabState {
+  return {
+    strategies: [createExperiment001Preset(), createExperiment001StrictVariant()],
+    paperState: createInitialPaperTradingState(DEFAULT_ECN_COST_PROFILE),
+    journalEntries: [],
+    defaultCostProfile: { ...DEFAULT_ECN_COST_PROFILE },
+    backtestArchive: [],
+  };
+}
+
+export function loadStrategyLabStorage(): PersistedStrategyLabState {
+  const defaults = buildDefaultStrategyLabState();
+  try {
+    if (typeof localStorage === 'undefined') return defaults;
+    const raw = localStorage.getItem(STRATEGY_LAB_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed = JSON.parse(raw) as Partial<PersistedStrategyLabState>;
+    const strategies =
+      Array.isArray(parsed.strategies) && parsed.strategies.length > 0
+        ? parsed.strategies
+        : defaults.strategies;
+    const defaultCostProfile: ExecutionCostProfile = {
+      ...DEFAULT_ECN_COST_PROFILE,
+      ...(parsed.defaultCostProfile ?? {}),
+      intrabarTieBreak: 'STOP_LOSS_FIRST',
+    };
+    const paperState: PaperTradingState = parsed.paperState
+      ? {
+          ...createInitialPaperTradingState(defaultCostProfile),
+          ...parsed.paperState,
+          costProfile: {
+            ...defaultCostProfile,
+            ...(parsed.paperState.costProfile ?? {}),
+            intrabarTieBreak: 'STOP_LOSS_FIRST',
+          },
+        }
+      : createInitialPaperTradingState(defaultCostProfile);
+    const journalEntries = Array.isArray(parsed.journalEntries) ? parsed.journalEntries : [];
+    const backtestArchive = Array.isArray(parsed.backtestArchive)
+      ? parsed.backtestArchive.slice(0, MAX_ARCHIVED_BACKTEST_SNAPSHOTS)
+      : [];
+
+    return {
+      strategies,
+      paperState,
+      journalEntries,
+      defaultCostProfile,
+      backtestArchive,
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+export function saveStrategyLabStorage(state: PersistedStrategyLabState): {
+  ok: boolean;
+  bytesUsed: number;
+  error?: string;
+} {
+  try {
+    const trimmed: PersistedStrategyLabState = {
+      ...state,
+      backtestArchive: state.backtestArchive.slice(0, MAX_ARCHIVED_BACKTEST_SNAPSHOTS),
+    };
+    const serialized = JSON.stringify(trimmed);
+    if (typeof localStorage !== 'undefined') {
+      localStorage.setItem(STRATEGY_LAB_STORAGE_KEY, serialized);
+    }
+    return { ok: true, bytesUsed: serialized.length };
+  } catch (err) {
+    return {
+      ok: false,
+      bytesUsed: 0,
+      error:
+        err instanceof Error
+          ? `Local storage quota limit reached: ${err.message}. Export a JSON backup and remove older screenshots.`
+          : 'Failed to save Strategy Lab workspace to browser local storage.',
+    };
+  }
+}
+
+export function estimateStrategyLabStorageKb(state: PersistedStrategyLabState): number {
+  try {
+    return Number((JSON.stringify(state).length / 1024).toFixed(1));
+  } catch {
+    return 0;
+  }
+}
+
+export function buildStrategyLabBackupJson(state: PersistedStrategyLabState): string {
+  const envelope: StrategyLabBackupEnvelope = {
+    schemaVersion: 2,
+    exportedAtUtc: new Date().toISOString(),
+    app: 'XAU4HR_STRATEGY_LAB',
+    strategies: state.strategies,
+    paperState: state.paperState,
+    journalEntries: state.journalEntries,
+    defaultCostProfile: state.defaultCostProfile,
+    backtestArchive: state.backtestArchive.slice(0, MAX_ARCHIVED_BACKTEST_SNAPSHOTS),
+  };
+  return JSON.stringify(envelope, null, 2);
+}
+
+export function parseStrategyLabBackupJson(rawJson: string): {
+  ok: boolean;
+  data?: PersistedStrategyLabState;
+  error?: string;
+} {
+  try {
+    const parsed = JSON.parse(rawJson) as Partial<StrategyLabBackupEnvelope>;
+    if (
+      !parsed ||
+      parsed.app !== 'XAU4HR_STRATEGY_LAB' ||
+      (parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2)
+    ) {
+      return {
+        ok: false,
+        error:
+          'Unrecognized backup file format. Expected a valid XAU4HR Strategy Lab JSON export (schemaVersion 1 or 2).',
+      };
+    }
+    if (!Array.isArray(parsed.strategies) || parsed.strategies.length === 0) {
+      return {
+        ok: false,
+        error: 'Backup contains no strategy definitions.',
+      };
+    }
+
+    const defaultCostProfile: ExecutionCostProfile = {
+      ...DEFAULT_ECN_COST_PROFILE,
+      ...(parsed.defaultCostProfile ?? {}),
+      intrabarTieBreak: 'STOP_LOSS_FIRST',
+    };
+
+    return {
+      ok: true,
+      data: {
+        strategies: parsed.strategies as StrategyVersion[],
+        paperState: parsed.paperState
+          ? {
+              ...createInitialPaperTradingState(defaultCostProfile),
+              ...parsed.paperState,
+            }
+          : createInitialPaperTradingState(defaultCostProfile),
+        journalEntries: Array.isArray(parsed.journalEntries)
+          ? (parsed.journalEntries as JournalEntry[])
+          : [],
+        defaultCostProfile,
+        backtestArchive: Array.isArray(parsed.backtestArchive)
+          ? (parsed.backtestArchive as ArchivedBacktestSnapshot[]).slice(
+              0,
+              MAX_ARCHIVED_BACKTEST_SNAPSHOTS
+            )
+          : [],
+      },
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? `Invalid JSON backup: ${err.message}` : 'Invalid JSON backup.',
+    };
+  }
+}
+
+/**
+ * Compresses an uploaded or pasted image file to a lightweight JPEG data URL
+ * (max 960px wide, quality 0.72) so journal screenshots stay safely within browser localStorage limits.
+ */
+export async function compressImageToJournalScreenshot(
+  file: File
+): Promise<JournalScreenshot> {
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ''));
+    reader.onerror = () => reject(new Error('Failed to read image file.'));
+    reader.readAsDataURL(file);
+  });
+
+  const compressedUrl = await new Promise<string>((resolve) => {
+    if (typeof document === 'undefined' || typeof Image === 'undefined') {
+      resolve(dataUrl);
+      return;
+    }
+    const img = new Image();
+    img.onload = () => {
+      const maxWidth = 960;
+      const scale = img.width > maxWidth ? maxWidth / img.width : 1;
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.max(1, Math.round(img.width * scale));
+      canvas.height = Math.max(1, Math.round(img.height * scale));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) {
+        resolve(dataUrl);
+        return;
+      }
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      try {
+        resolve(canvas.toDataURL('image/jpeg', 0.72));
+      } catch {
+        resolve(dataUrl);
+      }
+    };
+    img.onerror = () => resolve(dataUrl);
+    img.src = dataUrl;
+  });
+
+  return {
+    id: `shot_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+    name: file.name || 'chart_snapshot.jpg',
+    dataUrl: compressedUrl,
+    addedAtUtc: new Date().toISOString(),
+    sizeKb: Number((compressedUrl.length / 1024).toFixed(1)),
+  };
+}
