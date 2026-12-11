@@ -1201,8 +1201,10 @@ export function BackupRecoveryScreen() {
           <span>
             <strong>Browser Storage Notice:</strong> Locally retained history snapshots reside inside this
             browser&apos;s <code className="text-[#CBD5E1]">localStorage</code> (subject to browser storage quotas
-            and clearing site data). Downloaded <code className="text-[#CBD5E1]">.json</code> files are your
-            permanent portable backup copy.
+            and clearing site data). Because <code className="text-[#CBD5E1]">localStorage</code> is isolated per
+            browser origin, data saved on <code className="text-[#CBD5E1]">localhost</code> will not transfer
+            automatically to your Render URL — download a <code className="text-[#CBD5E1]">.json</code> backup
+            here and import it after signing into the hosted app.
           </span>
         </div>
 

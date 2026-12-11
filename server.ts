@@ -34,6 +34,14 @@ import {
   recordRssFetch,
 } from './server/zeroCostGuard.ts';
 import { evaluateGoldNewsRelevance } from './src/engine/newsRelevanceFilter.ts';
+import {
+  apiRateLimiter,
+  authFailureRateLimiter,
+  createSecurityHeadersMiddleware,
+  enforceRenderHttps,
+  logOwnerAuthEnvironmentStatus,
+  requireOwnerAccess,
+} from './server/securityMiddleware.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -140,6 +148,25 @@ function formatUtcHms(date: Date): string {
 
 async function startServer() {
   const app = express();
+  app.set('trust proxy', 1);
+  app.disable('x-powered-by');
+  app.use(enforceRenderHttps);
+  app.use(createSecurityHeadersMiddleware());
+
+  // Unauthenticated lightweight liveness endpoint (Render healthCheckPath)
+  app.get('/healthz', (_req, res) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.status(200).json({
+      ok: true,
+      status: 'UP',
+      mode: TWELVE_DATA_WEBSOCKET_SUSPENDED ? 'REST_ONLY' : 'HYBRID_WS',
+    });
+  });
+
+  // Fail-closed owner authentication + brute-force and API rate limiting
+  app.use(authFailureRateLimiter);
+  app.use(requireOwnerAccess);
+  app.use('/api', apiRateLimiter);
   app.use(express.json({ limit: '512kb' }));
 
   // 1. Dual-Provider Market Data Proxy (/api/market-data) — MetalflowAPI + Twelve Data
@@ -695,7 +722,8 @@ async function startServer() {
 
   httpServer.listen(PORT, '0.0.0.0', () => {
     console.log(`Sappler server listening on http://0.0.0.0:${PORT}`);
-    // Startup environment validation (prints ONLY TWELVE_DATA_API_KEY: CONFIGURED or MISSING)
+    // Startup environment validation (prints ONLY non-sensitive CONFIGURED or MISSING status)
+    logOwnerAuthEnvironmentStatus();
     const envCheck = logTwelveDataEnvironmentStatus();
     if (TWELVE_DATA_WEBSOCKET_SUSPENDED) {
       console.info(

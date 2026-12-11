@@ -2210,7 +2210,8 @@ export async function runTwelveDataWebSocketDiagnostic(): Promise<TwelveDataWebS
         xauUsdTest: emptySymbolDiag('XAU/USD'),
         allCapturedMessages: [],
         rootCauseDiagnosis: TWELVE_DATA_MISSING_KEY_MESSAGE,
-        planRestrictionAnalysis: 'Cannot evaluate plan restrictions without TWELVE_DATA_API_KEY configured in Settings → Secrets.',
+        planRestrictionAnalysis:
+          'Cannot evaluate plan restrictions without TWELVE_DATA_API_KEY configured in Render Environment Variables (or local .env).',
         testedAtUtc: new Date().toISOString(),
         durationMs: Date.now() - startMs,
       };

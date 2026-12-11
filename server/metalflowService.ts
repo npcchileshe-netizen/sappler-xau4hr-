@@ -337,7 +337,7 @@ export function getMetalflowProviderSnapshot(): MetalflowProviderSnapshot {
     supportedTimeframes: ['D1'],
     subscriptionRestrictions: restrictions.length > 0 ? restrictions.join(' ') : null,
     errorMessage: !apiKey
-      ? 'METALFLOW_API_KEY (or metaflow secret) is not configured in server environment secrets.'
+      ? 'METALFLOW_API_KEY is not configured in Render Environment Variables (or local server secrets).'
       : lastMetalflowError,
     apiUsage: getApiUsageMetrics(),
   };
