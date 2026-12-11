@@ -45,6 +45,8 @@ import {
   type RestoreExecutionResult,
   type SapplerBackupFile,
 } from '../engine/backup/types';
+import { ModuleConclusionBar } from '../components/conclusions/ModuleConclusionBar';
+import { buildBackupRecoveryConclusion } from '../engine/conclusions/deskConclusions';
 
 function formatBytes(bytes: number | null | undefined): string {
   if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes <= 0) {
@@ -465,6 +467,18 @@ export function BackupRecoveryScreen() {
     }
   };
 
+  const backupConclusion = useMemo(
+    () =>
+      buildBackupRecoveryConclusion({
+        totalRecords: inventory.totalRecords,
+        lastBackupUtc: meta.lastBackupAtUtc ? formatUtcTimestamp(meta.lastBackupAtUtc) : null,
+        lastRestoreUtc: meta.lastRestorationAtUtc ? formatUtcTimestamp(meta.lastRestorationAtUtc) : null,
+        hasSafetyBackup: Boolean(meta.lastSafetyBackupFilename),
+        needsBackupWarning: !inventory.hasRecentBackup,
+      }),
+    [inventory.totalRecords, inventory.hasRecentBackup, meta.lastBackupAtUtc, meta.lastRestorationAtUtc, meta.lastSafetyBackupFilename]
+  );
+
   return (
     <div className="space-y-5 max-w-[1600px] mx-auto pb-8">
       {/* 1. HEADER & STATUS OVERVIEW */}
@@ -610,6 +624,11 @@ export function BackupRecoveryScreen() {
               Prepared: {latestPreparedBackup.filename} ({formatBytes(latestPreparedBackup.byteSize)})
             </span>
           )}
+        </div>
+
+        {/* Workspace Protection Conclusion (4-part structured output) */}
+        <div className="mt-4">
+          <ModuleConclusionBar conclusion={backupConclusion} compact />
         </div>
 
         {/* Live Action Status Feedback */}

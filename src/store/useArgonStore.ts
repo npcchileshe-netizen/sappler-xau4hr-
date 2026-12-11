@@ -28,7 +28,6 @@ import {
   DEFAULT_RISK_SETTINGS,
   INITIAL_CONNECTION_STATE,
   SEEDED_INSTRUMENTS,
-  SEEDED_MACRO_NEWS,
   SEEDED_PREDEFINED_SR,
   SENTIMENT_6_SYMBOLS,
   SUPPORTED_METALFLOW_SYMBOLS,
@@ -158,7 +157,7 @@ const VALID_TIMEFRAME_SET = new Set<string>(TIMEFRAME_LIST);
 function loadGeneralPreferences(): PersistedGeneralPreferences {
   const defaults: PersistedGeneralPreferences = {
     selectedSymbol: 'XAU/USD',
-    selectedTimeframe: 'D1',
+    selectedTimeframe: 'H4',
     sidebarCollapsed: false,
     atrPeriod: 14,
     atrDirection: 'BUY',
@@ -337,7 +336,16 @@ function loadPersistedSeriesCache(): Record<string, CachedSeries> {
     const raw = localStorage.getItem(SERIES_STORAGE_KEY);
     if (!raw) return {};
     const parsed: unknown = JSON.parse(raw);
-    return sanitizeCachedSeriesMap(parsed);
+    const sanitized = sanitizeCachedSeriesMap(parsed);
+    const tagged: Record<string, CachedSeries> = {};
+    for (const [key, series] of Object.entries(sanitized)) {
+      tagged[key] = {
+        ...series,
+        fromCache: true,
+        isHistoricalCache: true,
+      };
+    }
+    return tagged;
   } catch {
     return {};
   }
@@ -415,7 +423,7 @@ function syncInstrumentFromSeriesCache(
 const initialPersistedSeriesCache = loadPersistedSeriesCache();
 const initialHydratedInstruments = SEEDED_INSTRUMENTS.map((inst) =>
   syncInstrumentFromSeriesCache(inst, initialPersistedSeriesCache, {
-    activeTimeframe: 'D1',
+    activeTimeframe: initialGeneralPrefs.selectedTimeframe,
   })
 );
 
@@ -427,6 +435,8 @@ let analysisWorker: Worker | null = null;
 let workerRequestCounter = 0;
 let latestDispatchedContext: AnalysisContextMeta | null = null;
 let pollingTimer: ReturnType<typeof setInterval> | null = null;
+let mtfWave2Timer: ReturnType<typeof setTimeout> | null = null;
+let mtfBootstrapInProgress = false;
 
 function getAnalysisWorker(): Worker | null {
   if (typeof window === 'undefined' || typeof Worker === 'undefined') return null;
@@ -721,9 +731,9 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
 
   notificationDiagnostics: inspectNotificationEnvironment(),
 
-  news: SEEDED_MACRO_NEWS,
+  news: [],
   newsLoading: false,
-  newsLoadState: SEEDED_MACRO_NEWS.length > 0 ? 'LOADED' : 'EMPTY',
+  newsLoadState: 'LOADING',
   newsError: null,
   sentimentState: { status: 'idle' },
 
@@ -1146,11 +1156,14 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
             instrumentType: data.meta?.instrumentType ?? 'Precious Metal',
             dataGranularity: data.meta?.dataGranularity ?? null,
             planTier: data.meta?.planTier ?? null,
+            delaySeconds: data.meta?.delaySeconds ?? spotRef?.delaySeconds ?? null,
             missingWeekdaysCount:
               data.meta?.missingCandlesCount ?? data.meta?.missingWeekdaysCount ?? 0,
             incompleteCandlePresent: Boolean(data.meta?.incompleteCandlePresent),
             hasReliableVolume: Boolean(data.meta?.hasReliableVolume),
+            bidAskAvailable: Boolean(data.meta?.bidAskAvailable),
             fromCache: Boolean(data.fromCache) || data.status === 'CACHED',
+            isHistoricalCache: false,
           };
 
           set((s) => {
@@ -1221,7 +1234,7 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
                     instrumentType: cachedEntry.instrumentType,
                     dataGranularity: data.meta?.dataGranularity ?? null,
                     planTier: data.meta?.planTier ?? null,
-                    delaySeconds: data.meta?.delaySeconds ?? null,
+                    delaySeconds: data.meta?.delaySeconds ?? spotRef?.delaySeconds ?? null,
                     missingWeekdaysCount:
                       data.meta?.missingCandlesCount ?? data.meta?.missingWeekdaysCount ?? 0,
                     incompleteCandlePresent: Boolean(data.meta?.incompleteCandlePresent),
@@ -1366,11 +1379,19 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       } catch (err) {
         if (symbol === get().selectedSymbol) {
           set((s) => {
-            const hasCached = Boolean(s.seriesCache[cacheKey]?.candles.length);
+            const existingCached = s.seriesCache[cacheKey];
+            const nextSeriesCache =
+              existingCached && existingCached.candles.length > 0
+                ? {
+                    ...s.seriesCache,
+                    [cacheKey]: { ...existingCached, isHistoricalCache: true, fromCache: true },
+                  }
+                : s.seriesCache;
             return {
+              seriesCache: nextSeriesCache,
               connectionState: {
                 ...s.connectionState,
-                status: hasCached ? 'CACHED' : 'ERROR',
+                status: 'ERROR',
                 errorMessage: err instanceof Error ? err.message : 'Network error reaching market data proxy.',
                 isRefreshing: false,
               },
@@ -1444,14 +1465,71 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
 
   startBackgroundPolling: () => {
     if (pollingTimer) return;
-    // Active-chart prioritization: bootstrap ONLY the active symbol & timeframe + read-only provider/availability snapshots
     const initial = get();
-    void initial.fetchMarketSeries(initial.selectedSymbol || 'XAU/USD', initial.selectedTimeframe || 'D1', false);
+    const initialSym = initial.selectedSymbol || 'XAU/USD';
+    const initialTf = initial.selectedTimeframe || 'H4';
+
+    // Immediate primary chart bootstrap (H4 default) + provider/availability telemetry
+    void initial.fetchMarketSeries(initialSym, initialTf, false);
     void initial.fetchProviderStatus();
     void initial.fetchInstrumentAvailability();
 
-    // Controlled 120s refresh cadence (1 active-chart REST call) to strictly respect Basic 8 credits/min
-    // Zero-Cost Optimization: skip polling when tab is hidden or when provider quota is exhausted
+    // Rate-limit-safe MTF auto-hydration:
+    // Twelve Data Basic limit is 8 credits/min. Fetch up to 4 additional Wave-1 TFs (<= 5 total)
+    // skipping any fresh cache hit, then schedule M5 after 63s if Wave 1 made >= 4 REST fetches.
+    if (!mtfBootstrapInProgress) {
+      mtfBootstrapInProgress = true;
+      void (async () => {
+        try {
+          const wave1Tfs: TimeframeCode[] = (['H4', 'H1', 'M30', 'M15', 'D1'] as TimeframeCode[]).filter(
+            (tf) => tf !== initialTf
+          );
+          let networkCallsMade = 0;
+          for (const tf of wave1Tfs) {
+            const stateNow = get();
+            const tdUsage = stateNow.providerStatus?.twelveData?.apiUsage;
+            if (
+              stateNow.providerStatus?.twelveData?.status === 'RATE_LIMIT_REACHED' ||
+              (typeof tdUsage?.appCallsToday === 'number' &&
+                typeof tdUsage?.appDailyLimit === 'number' &&
+                tdUsage.appCallsToday >= tdUsage.appDailyLimit)
+            ) {
+              break;
+            }
+            const cacheKey = `${initialSym}_${TIMEFRAME_SPECS[tf].apiInterval}`;
+            const cached = stateNow.seriesCache[cacheKey];
+            const needsFetch =
+              !cached ||
+              cached.candles.length === 0 ||
+              Boolean(cached.isHistoricalCache) ||
+              Date.now() - cached.fetchedAtMillis >= 110_000;
+            if (needsFetch) {
+              networkCallsMade += 1;
+            }
+            await stateNow.fetchMarketSeries(initialSym, tf, false);
+            await new Promise((r) => setTimeout(r, 180));
+          }
+
+          const postWaveState = get();
+          const upstreamMinuteCalls =
+            postWaveState.providerStatus?.twelveData?.apiUsage?.appCallsLastMinute ?? networkCallsMade;
+          if (upstreamMinuteCalls >= 4 && networkCallsMade >= 4) {
+            if (mtfWave2Timer) clearTimeout(mtfWave2Timer);
+            mtfWave2Timer = setTimeout(() => {
+              mtfWave2Timer = null;
+              const s = get();
+              void s.fetchMarketSeries(s.selectedSymbol || initialSym, 'M5', false);
+            }, 63_000);
+          } else {
+            await postWaveState.fetchMarketSeries(initialSym, 'M5', false);
+          }
+        } finally {
+          mtfBootstrapInProgress = false;
+        }
+      })();
+    }
+
+    // Controlled 120s refresh cadence respecting Basic 8 credits/min
     pollingTimer = setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) {
         return;
@@ -1466,7 +1544,12 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       ) {
         return;
       }
-      void s.fetchMarketSeries(s.selectedSymbol || 'XAU/USD', s.selectedTimeframe || 'D1', false);
+      const sym = s.selectedSymbol || 'XAU/USD';
+      const activeTf = s.selectedTimeframe || 'H4';
+      void s.fetchMarketSeries(sym, activeTf, false);
+      if (activeTf !== 'H4') {
+        void s.fetchMarketSeries(sym, 'H4', false);
+      }
       void s.fetchProviderStatus();
       void s.fetchInstrumentAvailability();
     }, 120_000);
@@ -1476,6 +1559,10 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
     if (pollingTimer) {
       clearInterval(pollingTimer);
       pollingTimer = null;
+    }
+    if (mtfWave2Timer) {
+      clearTimeout(mtfWave2Timer);
+      mtfWave2Timer = null;
     }
   },
 
@@ -1727,14 +1814,17 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
     const s = get();
     if (s.mtfLoadingMissing) return;
     const symbol = s.selectedSymbol || 'XAU/USD';
-    const missingCore =
-      s.xauAnalysisReport?.intelligence?.multiTimeframe?.missingCoreTimeframes ??
-      (['H4', 'H1', 'M15'] as const);
+    const requiredSix: TimeframeCode[] = ['H4', 'H1', 'M30', 'M15', 'M5', 'D1'];
+    const missingTfs = requiredSix.filter((tf) => {
+      const key = `${symbol}_${TIMEFRAME_SPECS[tf].apiInterval}`;
+      const cached = s.seriesCache[key];
+      return !cached || cached.candles.length === 0 || Boolean(cached.isHistoricalCache);
+    });
 
-    if (missingCore.length === 0) {
+    if (missingTfs.length === 0) {
       s.pushToast({
-        title: 'Core MTF Already Loaded',
-        message: `H4, H1, and M15 candles are already loaded for ${symbol}.`,
+        title: 'All 6 Timeframes Synced',
+        message: `H4, H1, M30, M15, M5, and D1 candles are already loaded for ${symbol}.`,
         variant: 'info',
       });
       return;
@@ -1742,14 +1832,15 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
 
     set({ mtfLoadingMissing: true, mtfLoadError: null });
     try {
-      for (const tf of missingCore) {
+      for (const tf of missingTfs) {
         await get().fetchMarketSeries(symbol, tf, false);
+        await new Promise((r) => setTimeout(r, 150));
       }
       get().recomputeAnalysis();
       set({ mtfLoadingMissing: false });
       get().pushToast({
         title: 'Multi-Timeframe Sync Complete',
-        message: `Requested missing core timeframes (${missingCore.join(', ')}) for ${symbol}.`,
+        message: `Updated timeframes (${missingTfs.join(', ')}) for ${symbol}.`,
         variant: 'success',
       });
     } catch (err) {
@@ -2985,8 +3076,12 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
     set({ newsLoading: true, newsLoadState: 'LOADING', newsError: null });
     try {
       const res = await fetch('/api/news-rss');
-      if (res.ok) {
-        const data = (await res.json()) as { items?: unknown };
+      const data = (await res.json().catch(() => null)) as {
+        items?: unknown;
+        unavailableReason?: string | null;
+      } | null;
+
+      if (res.ok && data) {
         const rssItems = sanitizeNewsArray(data.items);
         const seen = new Set<string>();
         const deduped: EconomicNews[] = [];
@@ -3002,7 +3097,10 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
           news: deduped,
           newsLoading: false,
           newsLoadState: deduped.length > 0 ? 'LOADED' : 'EMPTY',
-          newsError: null,
+          newsError:
+            deduped.length === 0
+              ? data.unavailableReason ?? 'No matching macro/gold articles returned by live RSS feeds.'
+              : null,
         });
         get().recomputeAnalysis();
         return;
@@ -3010,10 +3108,10 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       set({
         newsLoading: false,
         newsLoadState: 'ERROR',
-        newsError: `Macro news wire returned HTTP ${res.status}.`,
+        newsError:
+          data?.unavailableReason ?? `Macro news wire returned HTTP ${res.status}.`,
       });
     } catch (err) {
-      // Preserve last valid news array while explicitly recording ERROR state
       set({
         newsLoading: false,
         newsLoadState: 'ERROR',

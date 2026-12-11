@@ -100,19 +100,21 @@ export function ArgonTerminalShell({ children }: { children: React.ReactNode }) 
     connectionState,
     seriesCache ?? {},
     selectedSymbol || 'XAU/USD',
-    selectedTimeframe || 'D1'
+    selectedTimeframe || 'H4'
   );
 
   const storageActive = localStorageStatus === 'LOCAL_STORAGE_ACTIVE';
 
   const marketApiColor =
-    marketApiStatus.status === 'API_CONNECTED'
+    marketApiStatus.operationalLabel === 'LIVE DATA'
       ? 'text-[#00E676]'
-      : marketApiStatus.status === 'API_UNAVAILABLE'
+      : marketApiStatus.operationalLabel === 'CONNECTION ERROR'
         ? 'text-[#FF3366]'
-        : 'text-[#FFD700]';
+        : marketApiStatus.operationalLabel === 'HISTORICAL DATA'
+          ? 'text-[#11CDEF]'
+          : 'text-[#FFD700]';
 
-  // Live Feed Status configuration
+  // Live Feed Status configuration — strictly honest 5-state classification
   const feedBadge = (() => {
     if (connectionState.isRefreshing || connectionState.status === 'CONNECTING') {
       return {
@@ -123,69 +125,46 @@ export function ArgonTerminalShell({ children }: { children: React.ReactNode }) 
         spinning: true,
       };
     }
-    switch (connectionState.status) {
-      case 'LIVE':
+    switch (marketApiStatus.operationalLabel) {
+      case 'LIVE DATA':
         return {
-          label: `LIVE • ${connectionState.activeInterval.toUpperCase()}`,
+          label: `LIVE DATA • ${(selectedTimeframe || 'H4').toUpperCase()}`,
           dotClass: 'bg-[#00E676]',
           textClass: 'text-[#00E676]',
           borderClass: 'border-[#00E676]/35 bg-[#00E676]/10',
           spinning: false,
         };
-      case 'CACHED':
+      case 'DELAYED DATA':
         return {
-          label: 'CACHED',
+          label: 'DELAYED DATA',
           dotClass: 'bg-[#FFD700]',
           textClass: 'text-[#FFD700]',
           borderClass: 'border-[#FFD700]/35 bg-[#FFD700]/10',
           spinning: false,
         };
-      case 'RATE_LIMITED':
+      case 'STALE DATA':
         return {
-          label: 'RATE LIMIT',
-          dotClass: 'bg-[#FFD700]',
-          textClass: 'text-[#FFD700]',
-          borderClass: 'border-[#FFD700]/35 bg-[#FFD700]/10',
+          label: 'STALE DATA',
+          dotClass: 'bg-[#FB923C]',
+          textClass: 'text-[#FB923C]',
+          borderClass: 'border-[#FB923C]/35 bg-[#FB923C]/10',
           spinning: false,
         };
-      case 'LIMITED_ACCESS':
+      case 'CONNECTION ERROR':
         return {
-          label: 'LIMITED ACCESS',
-          dotClass: 'bg-[#FFD700]',
-          textClass: 'text-[#FFD700]',
-          borderClass: 'border-[#FFD700]/35 bg-[#FFD700]/10',
-          spinning: false,
-        };
-      case 'UNSUPPORTED_TIMEFRAME':
-        return {
-          label: 'UNAVAILABLE',
-          dotClass: 'bg-[#FFD700]',
-          textClass: 'text-[#FFD700]',
-          borderClass: 'border-[#FFD700]/35 bg-[#FFD700]/10',
-          spinning: false,
-        };
-      case 'UNSUPPORTED_SYMBOL':
-        return {
-          label: 'REF ASSET',
-          dotClass: 'bg-[#94A3B8]',
-          textClass: 'text-[#94A3B8]',
-          borderClass: 'border-[#283548] bg-[#172136]',
-          spinning: false,
-        };
-      case 'MISSING_KEY':
-        return {
-          label: 'NO KEY',
+          label: 'CONNECTION ERROR',
           dotClass: 'bg-[#FF3366]',
           textClass: 'text-[#FF3366]',
           borderClass: 'border-[#FF3366]/35 bg-[#FF3366]/10',
           spinning: false,
         };
+      case 'HISTORICAL DATA':
       default:
         return {
-          label: 'FEED ERR',
-          dotClass: 'bg-[#FF3366]',
-          textClass: 'text-[#FF3366]',
-          borderClass: 'border-[#FF3366]/35 bg-[#FF3366]/10',
+          label: 'HISTORICAL DATA',
+          dotClass: 'bg-[#11CDEF]',
+          textClass: 'text-[#11CDEF]',
+          borderClass: 'border-[#11CDEF]/35 bg-[#11CDEF]/10',
           spinning: false,
         };
     }

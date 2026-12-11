@@ -86,11 +86,11 @@ export function ModuleConclusionBar({
       data-conclusion-module={conclusion.moduleId}
       className={`rounded-xl border ${colors.border} bg-[#0B1120] overflow-hidden ${className}`}
     >
-      {/* Compact Verdict Header Row */}
+      {/* Verdict Header Row + Always-Visible 4-Part Conclusion */}
       <div
-        className={`${compact ? 'px-3.5 py-2.5' : 'px-4 py-3'} flex flex-col sm:flex-row sm:items-center justify-between gap-2.5`}
+        className={`${compact ? 'px-3.5 py-2.5' : 'px-4 py-3'} flex flex-col sm:flex-row sm:items-start justify-between gap-2.5`}
       >
-        <div className="min-w-0 space-y-1 flex-1">
+        <div className="min-w-0 space-y-1.5 flex-1">
           <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px]">
             <span className="font-bold text-[#F8FAFC]">{conclusion.title}</span>
             <span aria-hidden="true" className="text-[#475569]">
@@ -108,7 +108,12 @@ export function ModuleConclusionBar({
               {conf.text}
             </span>
           </div>
-          <p className="text-xs text-[#CBD5E1] leading-relaxed">{conclusion.summary}</p>
+          <p className="text-xs text-[#F8FAFC] leading-relaxed">
+            <span className="font-bold uppercase tracking-wider text-[10px] text-[#11CDEF] mr-1.5">
+              Key Finding:
+            </span>
+            {conclusion.summary}
+          </p>
           {conclusion.dataStatusNote && (
             <p className="text-[11px] text-[#FFD700] font-medium">
               Data note: {conclusion.dataStatusNote}
@@ -120,26 +125,42 @@ export function ModuleConclusionBar({
           type="button"
           onClick={() => setExpanded((v) => !v)}
           aria-expanded={expanded}
-          className="self-start sm:self-center min-h-[36px] px-3 py-1.5 rounded-lg border border-[#283548] bg-[#111827] hover:bg-[#1E293B] text-[11px] font-bold text-[#11CDEF] hover:text-[#F8FAFC] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
+          className="self-start min-h-[32px] px-2.5 py-1 rounded-lg border border-[#283548] bg-[#111827] hover:bg-[#1E293B] text-[11px] font-bold text-[#94A3B8] hover:text-[#F8FAFC] inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 transition-colors cursor-pointer"
         >
-          <span>{expanded ? 'Hide details' : 'Why & Next Step'}</span>
+          <span>{expanded ? 'Hide Risks & Confidence' : 'Risks & Confidence'}</span>
           {expanded ? <ChevronUp className="w-3.5 h-3.5" /> : <ChevronDown className="w-3.5 h-3.5" />}
         </button>
       </div>
 
-      {/* Expandable 6-Part Plain-English Explanation */}
+      {/* Always-Visible Supporting Evidence, Trading Implication, and Next Action */}
+      <div
+        className={`${compact ? 'px-3.5 py-2.5' : 'px-4 py-3'} border-t border-[#1E293B] bg-[#090D1A]/75 grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs`}
+      >
+        <div className="space-y-0.5">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">
+            Supporting Evidence
+          </div>
+          <p className="text-[#CBD5E1] leading-relaxed">{conclusion.detected}</p>
+        </div>
+
+        <div className="space-y-0.5">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-[#FFD700]">
+            Trading Implication
+          </div>
+          <p className="text-[#E2E8F0] leading-relaxed">{conclusion.meaning}</p>
+        </div>
+
+        <div className="space-y-0.5">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-[#11CDEF]">
+            Next Action
+          </div>
+          <p className="text-[#F8FAFC] font-medium leading-relaxed">{conclusion.nextAction}</p>
+        </div>
+      </div>
+
+      {/* Expandable Key Positive, Risk/Limitation, and Evidence Confidence */}
       {expanded && (
-        <div className="px-4 py-3.5 border-t border-[#1E293B] bg-[#090D1A]/80 grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3 text-xs">
-          <div className="space-y-1">
-            <div className="text-[11px] font-bold text-[#94A3B8]">What was detected</div>
-            <p className="text-[#E2E8F0] leading-relaxed">{conclusion.detected}</p>
-          </div>
-
-          <div className="space-y-1">
-            <div className="text-[11px] font-bold text-[#94A3B8]">What it means</div>
-            <p className="text-[#E2E8F0] leading-relaxed">{conclusion.meaning}</p>
-          </div>
-
+        <div className="px-4 py-3 border-t border-[#1E293B] bg-[#090D1A]/95 grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
           <div className="space-y-1">
             <div className="text-[11px] font-bold text-[#00E676]">Key positive</div>
             <p className="text-[#CBD5E1] leading-relaxed">{conclusion.keyPositive}</p>
@@ -148,11 +169,6 @@ export function ModuleConclusionBar({
           <div className="space-y-1">
             <div className="text-[11px] font-bold text-[#FF3366]">Key risk or limitation</div>
             <p className="text-[#CBD5E1] leading-relaxed">{conclusion.keyRisk}</p>
-          </div>
-
-          <div className="space-y-1">
-            <div className="text-[11px] font-bold text-[#11CDEF]">Recommended next action</div>
-            <p className="text-[#F8FAFC] font-medium leading-relaxed">{conclusion.nextAction}</p>
           </div>
 
           <div className="space-y-1">

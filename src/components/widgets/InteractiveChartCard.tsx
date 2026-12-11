@@ -20,6 +20,8 @@ import { analyzeSupportResistance } from '../../engine/intelligence/supportResis
 import type { SRZoneType } from '../../engine/intelligence/types';
 import { useArgonStore } from '../../store/useArgonStore';
 import { TIMEFRAME_LIST, TIMEFRAME_SPECS, type CandleStick } from '../../types/argon';
+import { deriveMarketApiStatus } from '../../utils/safeData';
+import { formatZambiaCat } from '../../utils/timezone';
 import { ModuleConclusionBar } from '../conclusions/ModuleConclusionBar';
 import { buildInteractiveChartConclusion } from '../../engine/conclusions/marketConclusions';
 
@@ -924,16 +926,13 @@ export function InteractiveChartCard({ variant = 'dashboard' }: InteractiveChart
       connectionState.status === 'RATE_LIMITED' ||
       connectionState.status === 'ERROR');
 
-  const isCachedStatus =
-    Boolean(cachedSeries?.fromCache) ||
-    (connectionState.primarySymbol === instrument.symbol &&
-      connectionState.activeInterval === intervalStr &&
-      connectionState.status === 'CACHED');
-
-  const isStaleSeries = Boolean(
-    cachedSeries?.fetchedAtMillis && Date.now() - cachedSeries.fetchedAtMillis > 30 * 60_000
+  const apiStatus = deriveMarketApiStatus(
+    connectionState,
+    seriesCache ?? {},
+    instrument.symbol,
+    selectedTimeframe
   );
-  const freshnessLabel = isStaleSeries ? 'STALE' : isCachedStatus ? 'CACHED' : 'LIVE';
+  const freshnessLabel = apiStatus.operationalLabel;
   const verifiedDisplayPrice =
     candles.length > 0
       ? candles[candles.length - 1].close
@@ -978,19 +977,19 @@ export function InteractiveChartCard({ variant = 'dashboard' }: InteractiveChart
             {cachedSeries && candles.length > 0 && (
               <span className="text-[#94A3B8]">• {candles.length} {selectedTimeframe}</span>
             )}
-            {candles.length > 0 && (
-              <span
-                className={`ml-1 px-1 rounded text-[9px] font-bold ${
-                  freshnessLabel === 'STALE'
+            <span
+              className={`ml-1 px-1.5 py-0.5 rounded text-[9px] font-bold ${
+                freshnessLabel === 'LIVE DATA'
+                  ? 'bg-[#00E676]/15 text-[#00E676]'
+                  : freshnessLabel === 'CONNECTION ERROR'
                     ? 'bg-[#FF3366]/15 text-[#FF3366]'
-                    : freshnessLabel === 'CACHED'
-                      ? 'bg-[#FFD700]/15 text-[#FFD700]'
-                      : 'bg-[#00E676]/15 text-[#00E676]'
-                }`}
-              >
-                {freshnessLabel}
-              </span>
-            )}
+                    : freshnessLabel === 'HISTORICAL DATA'
+                      ? 'bg-[#11CDEF]/15 text-[#11CDEF]'
+                      : 'bg-[#FFD700]/15 text-[#FFD700]'
+              }`}
+            >
+              {freshnessLabel}
+            </span>
           </span>
         </div>
 
@@ -1160,26 +1159,28 @@ export function InteractiveChartCard({ variant = 'dashboard' }: InteractiveChart
           </span>
           {activeCandle?.datetimeUtc && (
             <span
-              className="text-[#64748B]"
+              className="text-[#94A3B8]"
               title={
                 activeCandle.isComplete === false &&
                 (selectedTimeframe === 'D1' || activeCandle.timestamp > Date.now())
                   ? 'Exact provider session date preserved from Twelve Data (FX/Metals daily rollover creates next session date while live).'
-                  : 'Exact candle timestamp in UTC from Twelve Data.'
+                  : 'Exact candle timestamp in UTC & Zambia CAT (UTC+2).'
               }
             >
-              {activeCandle.datetimeUtc} UTC{' '}
+              {activeCandle.datetimeUtc} UTC ({formatZambiaCat(activeCandle.timestamp, false)})
+              {' '}
               <span
-                className={
-                  activeCandle.isComplete === false ? 'text-[#FFD700]' : 'text-[#00E676]'
-                }
+                className={`px-1.5 py-0.5 rounded font-bold ${
+                  activeCandle.isComplete === false
+                    ? 'bg-[#FFD700]/15 text-[#FFD700]'
+                    : 'bg-[#00E676]/15 text-[#00E676]'
+                }`}
               >
-                •{' '}
                 {activeCandle.isComplete === false
                   ? selectedTimeframe === 'D1' || activeCandle.timestamp > Date.now()
-                    ? 'LIVE • ACTIVE SESSION'
-                    : 'LIVE'
-                  : 'CLOSED'}
+                    ? 'FORMING (ACTIVE SESSION)'
+                    : 'FORMING CANDLE'
+                  : 'COMPLETED (CLOSED)'}
               </span>
             </span>
           )}

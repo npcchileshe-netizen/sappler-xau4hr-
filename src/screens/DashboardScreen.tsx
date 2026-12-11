@@ -28,6 +28,8 @@ import { formatPrice, formatRawPrice } from '../engine/calculations';
 import { TIMEFRAME_SPECS, type AppScreen } from '../types/argon';
 import { ensureArray } from '../utils/safeData';
 import { InteractiveChartCard } from '../components/widgets/InteractiveChartCard';
+import { MarketDataStatusBadge } from '../components/common/MarketDataStatusBadge';
+import { formatZambiaCat } from '../utils/timezone';
 import { SapplerIntelligenceSummary } from '../components/conclusions/SapplerIntelligenceSummary';
 import { ModuleConclusionBar } from '../components/conclusions/ModuleConclusionBar';
 import {
@@ -413,25 +415,22 @@ export function DashboardScreen() {
               )}
             </div>
 
-            <div className="text-[11px] font-mono text-[#64748B] flex flex-wrap items-center gap-x-2 gap-y-0.5">
-              <span>{state.providerLabel}</span>
-              <span>·</span>
-              <span
-                className={
-                  state.priceStatus === 'FRESH'
-                    ? 'text-[#00E676]'
-                    : state.priceStatus === 'CACHED'
-                      ? 'text-[#11CDEF]'
-                      : 'text-[#FFD700]'
-                }
-              >
-                {state.freshnessLabel}
-              </span>
+            <div className="flex flex-wrap items-center gap-2 pt-0.5">
+              <MarketDataStatusBadge
+                operationalStatus={state.operationalStatus}
+                operationalLabel={state.operationalStatusLabel}
+                provider={state.providerLabel}
+                retrievedAtUtc={state.retrievedAtUtc}
+                retrievedAtCat={state.retrievedAtCat}
+                latestCandleIsComplete={state.latestCandleIsComplete}
+                bidAskAvailable={state.bidAskAvailable}
+                bidAskNote={state.bidAskNote}
+              />
               {state.lastCandleUtc && (
-                <>
-                  <span>·</span>
-                  <span className="tabular-nums">{state.lastCandleUtc.slice(11, 16)} UTC</span>
-                </>
+                <span className="text-[11px] font-mono text-[#64748B] tabular-nums">
+                  Candle: {state.lastCandleUtc.slice(11, 16)} UTC (
+                  {formatZambiaCat(state.lastCandleUtc, false).replace(' CAT', '')} CAT)
+                </span>
               )}
             </div>
           </div>

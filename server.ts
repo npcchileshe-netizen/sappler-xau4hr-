@@ -42,12 +42,20 @@ const PORT = Number(process.env.PORT) || 3000;
 
 const RSS_FEEDS = [
   {
-    source: 'Reuters Market Wire',
-    url: 'https://www.reutersagency.com/feed/?best-topics=business-finance&post_type=best',
+    source: 'Yahoo Finance Gold & DXY',
+    url: 'https://finance.yahoo.com/rss/headline?s=GC=F,DX-Y.NYB',
+  },
+  {
+    source: 'Federal Reserve Policy',
+    url: 'https://www.federalreserve.gov/feeds/press_monetary.xml',
   },
   {
     source: 'CNBC Markets',
     url: 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=10000664',
+  },
+  {
+    source: 'CNBC US Economy',
+    url: 'https://search.cnbc.com/rs/search/combinedcms/view.xml?partnerId=wrss01&id=20910258',
   },
   {
     source: 'MarketWatch Top Stories',
@@ -76,15 +84,34 @@ function extractXmlTag(block: string, tag: string): string {
 }
 
 function classifyRssCategory(text: string): 'METALS' | 'BONDS' | 'FOREX' {
-  if (/gold|metal|copper|silver|xau|bullion/i.test(text)) return 'METALS';
-  if (/bond|yield|treasury|debt|gilt|bund|fed|cpi|inflation/i.test(text)) return 'BONDS';
+  if (/gold|metal|copper|silver|xau|bullion|central bank.*reserves/i.test(text)) return 'METALS';
+  if (/bond|yield|treasury|debt|gilt|bund|fed|fomc|cpi|inflation|powell|rate/i.test(text)) return 'BONDS';
   return 'FOREX';
 }
 
 function classifyRssSentiment(text: string): 'BULLISH' | 'BEARISH' | 'NEUTRAL' {
-  if (/rise|surge|gain|high|rally|jump|climb|record/i.test(text)) return 'BULLISH';
+  if (/rise|surge|gain|high|rally|jump|climb|record|safe haven/i.test(text)) return 'BULLISH';
   if (/drop|fall|slump|loss|decline|plunge|sink|slide/i.test(text)) return 'BEARISH';
   return 'NEUTRAL';
+}
+
+function inferGoldImplication(text: string, impact: 'HIGH' | 'MEDIUM' | 'LOW'): string {
+  const lower = text.toLowerCase();
+  if (/fed|fomc|powell|rate|cpi|inflation|payroll|nfp|employment/i.test(lower)) {
+    return impact === 'HIGH'
+      ? 'High-sensitivity US monetary/macro catalyst: hawkish USD yields tend to pressure XAU/USD; dovish surprises typically support gold.'
+      : 'US rate/macro context influencing USD & real yields — monitor DXY correlation around gold zones.';
+  }
+  if (/yield|treasury|us10y|bond/i.test(lower)) {
+    return 'Real yield shifts inversely affect non-yielding XAU/USD — rising yields create headwinds; falling yields support bullion.';
+  }
+  if (/gold|bullion|xau|silver|central bank/i.test(lower)) {
+    return 'Direct bullion / sovereign demand narrative affecting spot gold orderflow and breakout follow-through.';
+  }
+  if (/war|tariff|sanction|geopolit|oil|opec|middle east|ukraine|conflict/i.test(lower)) {
+    return 'Geopolitical risk driver that can trigger sudden safe-haven XAU/USD bid spikes and wider spreads.';
+  }
+  return 'Macro USD/risk-sentiment driver; evaluate alongside H4/H1 technical structure.';
 }
 
 function inferCurrency(text: string, category: 'METALS' | 'BONDS' | 'FOREX'): string {
@@ -96,7 +123,7 @@ function inferCurrency(text: string, category: 'METALS' | 'BONDS' | 'FOREX'): st
 }
 
 function formatRssRelativeTime(pubDateStr: string): string {
-  if (!pubDateStr) return 'Live Wire';
+  if (!pubDateStr) return 'Timestamp unavailable';
   const parsed = Date.parse(pubDateStr);
   if (Number.isNaN(parsed)) return 'Live Wire';
   const diffMins = Math.max(0, Math.floor((Date.now() - parsed) / 60000));
@@ -417,16 +444,22 @@ async function startServer() {
       category: 'METALS' | 'BONDS' | 'FOREX';
       impact: 'HIGH' | 'MEDIUM' | 'LOW';
       publishedTime: string;
+      publishedAtUtc?: string;
       sentiment: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
       currency: string;
       isCalendarEvent: boolean;
+      isCommentaryOnly: boolean;
+      goldImplication: string;
       url?: string;
+      _sortEpochMs: number;
     }> = [];
 
     let filteredOutCount = 0;
+    let sourcesSucceeded = 0;
+    const seenTitles = new Set<string>();
 
     for (const feed of RSS_FEEDS) {
-      if (collected.length >= 10) break;
+      if (collected.length >= 18) break;
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 5500);
       try {
@@ -439,17 +472,21 @@ async function startServer() {
         });
         clearTimeout(timeout);
         if (!resp.ok) continue;
+        sourcesSucceeded += 1;
         const xml = await resp.text();
         const itemMatches = xml.match(/<item\b[\s\S]*?<\/item>/gi) ?? [];
         let taken = 0;
         for (const itemXml of itemMatches) {
-          if (taken >= 4 || collected.length >= 10) break;
+          if (taken >= 6 || collected.length >= 18) break;
           const title = extractXmlTag(itemXml, 'title');
           if (!title || title.length < 8) continue;
-          const rawSummary = extractXmlTag(itemXml, 'description');
-          const summary = (rawSummary || title).slice(0, 180);
+          const titleKey = title.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim();
+          if (seenTitles.has(titleKey)) continue;
 
-          // Part 4: Strict gold & macro relevance filter — blocks lifestyle/personal-finance articles
+          const rawSummary = extractXmlTag(itemXml, 'description');
+          const summary = (rawSummary || title).slice(0, 220);
+
+          // Strict gold & macro relevance filter — blocks lifestyle/personal-finance articles
           const relevance = evaluateGoldNewsRelevance({
             title,
             summary,
@@ -460,8 +497,13 @@ async function startServer() {
             continue;
           }
 
+          seenTitles.add(titleKey);
           const link = extractXmlTag(itemXml, 'link');
           const pubDate = extractXmlTag(itemXml, 'pubDate');
+          const parsedEpoch = pubDate ? Date.parse(pubDate) : Number.NaN;
+          const publishedAtUtc =
+            !Number.isNaN(parsedEpoch) && parsedEpoch > 0 ? new Date(parsedEpoch).toISOString() : undefined;
+
           const combined = `${title} ${summary}`;
           const category = classifyRssCategory(combined);
           const sentiment = classifyRssSentiment(combined);
@@ -469,6 +511,9 @@ async function startServer() {
             relevance.currencyOrAsset && relevance.currencyOrAsset !== 'NONE'
               ? relevance.currencyOrAsset
               : inferCurrency(combined, category);
+          const isCalendarEvent = relevance.category === 'SCHEDULED_ECONOMIC';
+          const isCommentaryOnly = !isCalendarEvent;
+          const goldImplication = inferGoldImplication(combined, relevance.impact);
 
           const safeUrl = /^https?:\/\//i.test(link) ? link : undefined;
           collected.push({
@@ -479,10 +524,14 @@ async function startServer() {
             category,
             impact: relevance.impact,
             publishedTime: formatRssRelativeTime(pubDate),
+            publishedAtUtc,
             sentiment,
             currency,
-            isCalendarEvent: relevance.category === 'SCHEDULED_ECONOMIC',
+            isCalendarEvent,
+            isCommentaryOnly,
+            goldImplication,
             url: safeUrl,
+            _sortEpochMs: !Number.isNaN(parsedEpoch) ? parsedEpoch : 0,
           });
           taken += 1;
         }
@@ -491,10 +540,34 @@ async function startServer() {
       }
     }
 
+    collected.sort((a, b) => b._sortEpochMs - a._sortEpochMs);
+    const serializedItems = collected.map(({ _sortEpochMs: _ignored, ...rest }) => rest);
+
+    if (sourcesSucceeded === 0 && serializedItems.length === 0) {
+      res.status(503).json({
+        items: [],
+        filteredOutCount,
+        sourcesChecked: RSS_FEEDS.length,
+        sourcesSucceeded: 0,
+        unavailableReason: 'All configured live macro & gold RSS sources failed or timed out.',
+        fetchedAtUtc: formatUtcHms(new Date()),
+        fetchedAtIso: new Date().toISOString(),
+        cached: false,
+      });
+      return;
+    }
+
     const rssPayload = {
-      items: collected,
+      items: serializedItems,
       filteredOutCount,
+      sourcesChecked: RSS_FEEDS.length,
+      sourcesSucceeded,
+      unavailableReason:
+        serializedItems.length === 0
+          ? 'Live RSS sources responded, but zero current articles matched XAU/USD macro criteria.'
+          : null,
       fetchedAtUtc: formatUtcHms(new Date()),
+      fetchedAtIso: new Date().toISOString(),
       cached: false,
     };
     cachedRssResponse = {

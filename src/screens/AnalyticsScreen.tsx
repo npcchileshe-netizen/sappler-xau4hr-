@@ -31,6 +31,7 @@ import { MarketSentimentWidget } from '../components/widgets/MarketSentimentWidg
 import { AssetPerformanceHeatmap } from '../components/widgets/AssetPerformanceHeatmap';
 import { DataSourcesStatusPanel } from '../components/widgets/DataSourcesStatusPanel';
 import { CalibrationAuditPanel } from '../components/widgets/CalibrationAuditPanel';
+import { MarketDataStatusBadge } from '../components/common/MarketDataStatusBadge';
 import { ModuleConclusionBar } from '../components/conclusions/ModuleConclusionBar';
 import {
   buildAtrVolatilityConclusion,
@@ -204,9 +205,9 @@ export function AnalyticsScreen() {
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 min-w-0 max-w-full">
             {/* Quick 8-Asset Switcher */}
-            <div className="flex items-center gap-1 overflow-x-auto">
+            <div className="flex items-center gap-1 overflow-x-auto max-w-full pb-0.5">
               {QUICK_8_SYMBOLS.map((sym) => (
                 <button
                   key={sym}
@@ -224,7 +225,7 @@ export function AnalyticsScreen() {
             </div>
 
             {/* Timeframe Selector */}
-            <div className="inline-flex rounded-lg bg-[#090D1A] p-0.5 border border-[#1E293B]">
+            <div className="flex flex-wrap items-center rounded-lg bg-[#090D1A] p-0.5 border border-[#1E293B] max-w-full">
               {TIMEFRAME_LIST.map((tf) => (
                 <button
                   key={tf}
@@ -254,6 +255,15 @@ export function AnalyticsScreen() {
         {/* Authoritative Baseline Bar (Synced with Dashboard) */}
         <div className="pt-3 border-t border-[#1E293B] flex flex-wrap items-center justify-between gap-3 text-xs">
           <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 font-mono">
+            <MarketDataStatusBadge
+              operationalStatus={authoritative.operationalStatus}
+              operationalLabel={authoritative.operationalStatusLabel}
+              provider={authoritative.providerLabel}
+              retrievedAtUtc={authoritative.retrievedAtUtc}
+              retrievedAtCat={authoritative.retrievedAtCat}
+              latestCandleIsComplete={authoritative.latestCandleIsComplete}
+              compact
+            />
             <span
               className={`inline-flex items-center px-2 py-0.5 rounded border font-extrabold ${decisionTone}`}
             >

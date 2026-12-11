@@ -488,12 +488,15 @@ export interface EconomicNews {
   category: MarketCategory;
   impact: NewsImpact;
   publishedTime: string;
+  publishedAtUtc?: string | null;
   sentiment: MarketBias;
   currency: string;
   actual?: string | null;
   forecast?: string | null;
   previous?: string | null;
   isCalendarEvent: boolean;
+  isCommentaryOnly?: boolean;
+  goldImplication?: string | null;
   url?: string;
 }
 
@@ -898,6 +901,9 @@ export interface CachedSeries {
   incompleteCandlePresent?: boolean;
   hasReliableVolume?: boolean;
   fromCache?: boolean;
+  delaySeconds?: number | null;
+  bidAskAvailable?: boolean;
+  isHistoricalCache?: boolean;
 }
 
 export interface OrderTicketPrefill {

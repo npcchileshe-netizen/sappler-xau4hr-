@@ -405,6 +405,18 @@ export function FloatingPositionCalculatorOverlay() {
                   </div>
                 )}
 
+                {calc.isCalculable && calc.riskLimitWarning && (
+                  <div
+                    className={`rounded border px-2.5 py-1.5 text-[11px] ${
+                      calc.exceedsMaxDailyDrawdown
+                        ? 'border-[#FF3366]/45 bg-[#FF3366]/12 text-[#FF3366]'
+                        : 'border-[#FFD700]/45 bg-[#FFD700]/10 text-[#FFD700]'
+                    }`}
+                  >
+                    {calc.riskLimitWarning}
+                  </div>
+                )}
+
                 {/* User-Defined vs Recommended vs Max Permitted Risk Comparison */}
                 <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#283548] text-[10px] font-mono tabular-nums">
                   <div>

@@ -24,6 +24,9 @@ import { buildAuthoritativeDashboardState } from '../engine/authoritativeSnapsho
 import { buildMarketSnapshot } from '../engine/marketSnapshot';
 import { useArgonStore } from '../store/useArgonStore';
 import { TIMEFRAME_SPECS, type MarketCategory } from '../types/argon';
+import { formatZambiaCat, getCurrentMarketSessionsStatus } from '../utils/timezone';
+import { deriveMarketApiStatus } from '../utils/safeData';
+import { MarketDataStatusBadge } from '../components/common/MarketDataStatusBadge';
 import {
   InlineInsightCaption,
   ModuleConclusionBar,
@@ -345,20 +348,65 @@ export function MarketsScreen() {
     return 'bg-[#FF3366]/15 text-[#FF3366] border-[#FF3366]/35';
   };
 
+  const sessionsStatus = getCurrentMarketSessionsStatus();
+  const marketsApi = deriveMarketApiStatus(
+    connectionState,
+    seriesCache ?? {},
+    'XAU/USD',
+    selectedTimeframe
+  );
+  const marketsOpStatus =
+    marketsApi.operationalLabel === 'LIVE DATA'
+      ? 'LIVE_DATA'
+      : marketsApi.operationalLabel === 'DELAYED DATA'
+        ? 'DELAYED_DATA'
+        : marketsApi.operationalLabel === 'STALE DATA'
+          ? 'STALE_DATA'
+          : marketsApi.operationalLabel === 'CONNECTION ERROR'
+            ? 'CONNECTION_ERROR'
+            : 'HISTORICAL_DATA';
+
   return (
     <div className="space-y-5 pb-10">
-      {/* Global Liquidity Session Banner */}
-      <div className="rounded-xl border border-[#00E676]/30 bg-[#00E676]/[0.06] px-4 py-3 flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2.5">
-          <span className="w-2.5 h-2.5 rounded-full bg-[#00E676] animate-pulse" />
-          <Globe className="w-4 h-4 text-[#00E676]" />
+      {/* Global Liquidity Session & Live Data Status Banner */}
+      <div
+        className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-2 ${
+          sessionsStatus.isWeekendClosed
+            ? 'border-[#FFD700]/35 bg-[#FFD700]/[0.06]'
+            : 'border-[#00E676]/30 bg-[#00E676]/[0.06]'
+        }`}
+      >
+        <div className="flex flex-wrap items-center gap-2.5">
+          <span
+            className={`w-2.5 h-2.5 rounded-full ${
+              sessionsStatus.isWeekendClosed ? 'bg-[#FFD700]' : 'bg-[#00E676]'
+            }`}
+          />
+          <Globe
+            className={`w-4 h-4 ${
+              sessionsStatus.isWeekendClosed ? 'text-[#FFD700]' : 'text-[#00E676]'
+            }`}
+          />
           <span className="font-mono text-xs font-bold tracking-wider text-[#F8FAFC]">
-            GLOBAL LIQUIDITY LIVE | SESSIONS: LON / NY ACTIVE
+            {sessionsStatus.bannerLabel}
+          </span>
+          <span className="font-mono text-[11px] text-[#94A3B8]">
+            · {sessionsStatus.sessionDetailCat}
           </span>
         </div>
-        <span className="font-mono text-[11px] text-[#94A3B8]">
-          {instruments.length} Institutional Benchmarks Tracked
-        </span>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <MarketDataStatusBadge
+            operationalStatus={marketsOpStatus}
+            operationalLabel={marketsApi.operationalLabel}
+            retrievedAtCat={
+              marketsApi.lastUpdatedEpochMs ? formatZambiaCat(marketsApi.lastUpdatedEpochMs, false) : null
+            }
+            compact
+          />
+          <span className="font-mono text-[11px] text-[#94A3B8]">
+            {instruments.length} Tracked
+          </span>
+        </div>
       </div>
 
       {/* Markets & Market Overview Plain-English Conclusion */}

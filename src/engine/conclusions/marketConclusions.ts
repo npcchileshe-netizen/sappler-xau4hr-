@@ -690,7 +690,9 @@ export function buildMultiTimeframeConclusion(
         ? `Higher and lower timeframes temporarily differ in a normal pullback — wait for M15/H1 to turn back in line with H4 before entering.`
         : isConflict
           ? `Key timeframes are pulling in opposite directions, creating high whipsaw risk until structure resolves.`
-          : `Only ${mtf.loadedTimeframeCount} timeframe(s) are loaded (${mtf.loadedCoreTimeframes.join(', ')}); load missing frames for full alignment clarity.`,
+          : mtf.missingCoreTimeframes.length > 0
+            ? `Only ${mtf.loadedTimeframeCount} timeframe(s) are loaded (${mtf.loadedCoreTimeframes.join(', ')}); load missing frames (${mtf.missingCoreTimeframes.join(', ')}) for full alignment clarity.`
+            : `${mtf.loadedTimeframeCount}/6 timeframes loaded, showing mixed/developing structure (${dis?.label ?? 'transitional'}) rather than unified trend alignment.`,
     detected: `H4: ${h4.status === 'LOADED' ? h4.trendDirection : 'Unloaded'} · H1: ${h1.status === 'LOADED' ? h1.trendDirection : 'Unloaded'} · M15: ${m15.status === 'LOADED' ? m15.trendDirection : 'Unloaded'}.`,
     meaning: dis?.implication ?? mtf.interactionSummary,
     keyPositive: isAligned

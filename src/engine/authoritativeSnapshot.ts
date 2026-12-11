@@ -22,7 +22,11 @@ import type {
   UnifiedSRTierLevel,
   WaitDiagnosis,
 } from './intelligence/types';
-import type { MarketSnapshotReport } from './marketSnapshot';
+import type {
+  MarketSnapshotReport,
+  OperationalMarketDataLabel,
+  OperationalMarketDataStatus,
+} from './marketSnapshot';
 import { ensureArray } from '../utils/safeData';
 
 export type AuthoritativeDecision = 'BUY' | 'SELL' | 'WAIT';
@@ -73,6 +77,13 @@ export interface AuthoritativeDashboardState {
   readonly dataStatusLabel: string;
   readonly providerLabel: string;
   readonly freshnessLabel: string;
+  readonly operationalStatus: OperationalMarketDataStatus;
+  readonly operationalStatusLabel: OperationalMarketDataLabel;
+  readonly retrievedAtUtc: string | null;
+  readonly retrievedAtCat: string | null;
+  readonly latestCandleIsComplete: boolean | null;
+  readonly bidAskAvailable: boolean;
+  readonly bidAskNote: string;
   readonly lastCandleUtc: string | null;
   readonly confirmedCandleCount: number | null;
 
@@ -455,16 +466,7 @@ export function buildAuthoritativeDashboardState(
     snapshot.price.provider ?? intel?.provenance?.provider ?? report?.primarySourceProvider
   );
 
-  const freshnessLabel =
-    snapshot.price.status === 'FRESH'
-      ? 'Live Verified'
-      : snapshot.price.status === 'CACHED'
-        ? 'Cached REST'
-        : snapshot.price.status === 'STALE'
-          ? 'Stale Cache'
-          : connectionState?.status === 'CACHED'
-            ? 'Cached REST'
-            : 'Feed Standby';
+  const freshnessLabel = snapshot.price.operationalStatusLabel;
 
   if (usePhase3 && report && intel && intel.tradeSetup && intel.marketStructure) {
     const ts = intel.tradeSetup;
@@ -756,6 +758,13 @@ export function buildAuthoritativeDashboardState(
       dataStatusLabel: isReliable ? 'Verified Analysis' : 'Data Limited',
       providerLabel,
       freshnessLabel,
+      operationalStatus: snapshot.price.operationalStatus,
+      operationalStatusLabel: snapshot.price.operationalStatusLabel,
+      retrievedAtUtc: snapshot.price.retrievedAtUtc,
+      retrievedAtCat: snapshot.price.retrievedAtCat,
+      latestCandleIsComplete: snapshot.price.latestCandleIsComplete,
+      bidAskAvailable: snapshot.price.bidAskAvailable,
+      bidAskNote: snapshot.price.bidAskNote,
       lastCandleUtc: intel.provenance?.lastCandleTimestampUtc ?? snapshot.price.latestCandleUtc,
       confirmedCandleCount: intel.provenance?.confirmedCandleCount ?? ms.confirmedCandleCount,
 
@@ -945,6 +954,13 @@ export function buildAuthoritativeDashboardState(
       dataStatusLabel: report.isDataReliable ? 'Legacy Engine Active' : 'Data Limited',
       providerLabel,
       freshnessLabel,
+      operationalStatus: snapshot.price.operationalStatus,
+      operationalStatusLabel: snapshot.price.operationalStatusLabel,
+      retrievedAtUtc: snapshot.price.retrievedAtUtc,
+      retrievedAtCat: snapshot.price.retrievedAtCat,
+      latestCandleIsComplete: snapshot.price.latestCandleIsComplete,
+      bidAskAvailable: snapshot.price.bidAskAvailable,
+      bidAskNote: snapshot.price.bidAskNote,
       lastCandleUtc: snapshot.price.latestCandleUtc,
       confirmedCandleCount: null,
 
@@ -1089,6 +1105,13 @@ export function buildAuthoritativeDashboardState(
     dataStatusLabel: 'Awaiting Data',
     providerLabel,
     freshnessLabel,
+    operationalStatus: snapshot.price.operationalStatus,
+    operationalStatusLabel: snapshot.price.operationalStatusLabel,
+    retrievedAtUtc: snapshot.price.retrievedAtUtc,
+    retrievedAtCat: snapshot.price.retrievedAtCat,
+    latestCandleIsComplete: snapshot.price.latestCandleIsComplete,
+    bidAskAvailable: snapshot.price.bidAskAvailable,
+    bidAskNote: snapshot.price.bidAskNote,
     lastCandleUtc: snapshot.price.latestCandleUtc,
     confirmedCandleCount: null,
 

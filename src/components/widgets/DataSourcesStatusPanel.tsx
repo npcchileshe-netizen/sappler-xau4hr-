@@ -22,6 +22,8 @@ import {
 import { useArgonStore } from '../../store/useArgonStore';
 import { TIMEFRAME_SPECS } from '../../types/argon';
 import { formatRawPrice } from '../../engine/calculations';
+import { deriveMarketApiStatus } from '../../utils/safeData';
+import { formatZambiaCat } from '../../utils/timezone';
 
 interface RestDiagInstrument {
   symbol: string;
@@ -266,17 +268,19 @@ export function DataSourcesStatusPanel() {
     URL.revokeObjectURL(url);
   };
 
+  const apiStatus = deriveMarketApiStatus(
+    connectionState,
+    seriesCache ?? {},
+    selectedSymbol,
+    selectedTimeframe
+  );
   const activeProviderLabel = connectionState.provider || 'Twelve Data';
   const isHealthyConnected =
-    connectionState.status === 'LIVE' || connectionState.status === 'CACHED';
+    apiStatus.operationalLabel === 'LIVE DATA' || apiStatus.operationalLabel === 'DELAYED DATA';
 
-  const freshnessLabel = useMemo(() => {
-    if (!currentSeries?.fetchedAtMillis) return 'Awaiting REST Sync';
-    const ageSec = Math.max(0, Math.round((Date.now() - currentSeries.fetchedAtMillis) / 1000));
-    if (ageSec < 60) return `Fresh (${ageSec}s ago)`;
-    if (ageSec < 300) return `Recent (${Math.round(ageSec / 60)}m ago)`;
-    return `Cached (${Math.round(ageSec / 60)}m ago)`;
-  }, [currentSeries]);
+  const freshnessLabel = apiStatus.lastUpdatedEpochMs
+    ? `${apiStatus.operationalLabel} · ${formatZambiaCat(apiStatus.lastUpdatedEpochMs, false)}`
+    : apiStatus.operationalLabel;
 
   const formatUtcDisplay = (raw?: string | null, fallback = 'Not Synced') => {
     if (!raw) return fallback;
@@ -465,7 +469,17 @@ export function DataSourcesStatusPanel() {
           <div className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
             Data Freshness
           </div>
-          <div className="text-xs font-mono font-bold text-[#00E676] mt-0.5">
+          <div
+            className={`text-xs font-mono font-bold mt-0.5 ${
+              apiStatus.operationalLabel === 'LIVE DATA'
+                ? 'text-[#00E676]'
+                : apiStatus.operationalLabel === 'CONNECTION ERROR'
+                  ? 'text-[#FF3366]'
+                  : apiStatus.operationalLabel === 'HISTORICAL DATA'
+                    ? 'text-[#11CDEF]'
+                    : 'text-[#FFD700]'
+            }`}
+          >
             {freshnessLabel}
           </div>
         </div>
@@ -485,6 +499,69 @@ export function DataSourcesStatusPanel() {
           </div>
           <div className="text-xs font-mono font-extrabold text-[#F8FAFC] mt-0.5">
             {selectedTimeframe} ({currentInterval})
+          </div>
+        </div>
+      </div>
+
+      {/* Explicit Dual-Provider Distinction: Price, UTC/CAT Timestamp & Delay Separation */}
+      <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] font-mono">
+        <div className="rounded-lg border border-[#11CDEF]/30 bg-[#090D1A] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span className="text-[10px] font-bold uppercase text-[#11CDEF] mr-1.5">
+              Twelve Data (Primary REST)
+            </span>
+            <span className="text-[#CBD5E1]">
+              {selectedSymbol}:{' '}
+              <strong className="text-[#F8FAFC]">
+                {currentSeries?.candles?.length
+                  ? formatRawPrice(
+                      currentSeries.candles[currentSeries.candles.length - 1].close,
+                      currentInstrument?.decimalPlaces ?? 2
+                    )
+                  : connectionState.latestClose !== null
+                    ? formatRawPrice(
+                        connectionState.latestClose,
+                        currentInstrument?.decimalPlaces ?? 2
+                      )
+                    : 'Unavailable'}
+              </strong>
+            </span>
+          </div>
+          <div className="text-[10px] text-[#94A3B8] tabular-nums">
+            {currentSeries?.candles?.length
+              ? `${currentSeries.candles[currentSeries.candles.length - 1].datetimeUtc ?? '—'} UTC (${formatZambiaCat(currentSeries.candles[currentSeries.candles.length - 1].timestamp, false)})`
+              : lastUpdateTimeStr}{' '}
+            ·{' '}
+            {typeof twelveData?.delaySeconds === 'number' && twelveData.delaySeconds > 60
+              ? `DELAYED (${twelveData.delaySeconds}s)`
+              : '0s plan delay'}
+          </div>
+        </div>
+
+        <div className="rounded-lg border border-[#FFD700]/30 bg-[#090D1A] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <span className="text-[10px] font-bold uppercase text-[#FFD700] mr-1.5">
+              MetalflowAPI (Standby · Not Mixed)
+            </span>
+            <span className="text-[#CBD5E1]">
+              XAU/USD Ref:{' '}
+              <strong className="text-[#F8FAFC]">
+                {typeof metalflow?.goldReferencePrice === 'number'
+                  ? formatRawPrice(metalflow.goldReferencePrice, 2)
+                  : 'Unavailable'}
+              </strong>
+            </span>
+          </div>
+          <div className="text-[10px] text-[#FFD700] tabular-nums">
+            {metalflow?.goldQuoteTimestampUtc
+              ? `${metalflow.goldQuoteTimestampUtc.slice(0, 16).replace('T', ' ')} UTC (${formatZambiaCat(metalflow.goldQuoteTimestampUtc, false)})`
+              : 'No ref timestamp'}{' '}
+            ·{' '}
+            {typeof metalflow?.delaySeconds === 'number' && metalflow.delaySeconds > 60
+              ? `DELAYED DATA (${(metalflow.delaySeconds / 3600).toFixed(1)}h / ${metalflow.delaySeconds}s lag)`
+              : metalflow?.plan === 'free'
+                ? 'Free Plan (Daily/Spot only)'
+                : 'Standby'}
           </div>
         </div>
       </div>
@@ -928,10 +1005,10 @@ export function DataSourcesStatusPanel() {
                   <div className="flex items-center gap-2">
                     <Server className="w-3.5 h-3.5 text-[#64748B]" />
                     <span className="text-xs font-extrabold text-[#F8FAFC]">
-                      MetalflowAPI (Standby)
+                      MetalflowAPI (Standby · Delayed Free Tier)
                     </span>
-                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#64748B]/20 text-[#94A3B8]">
-                      Silent Fallback Disabled
+                    <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#FFD700]/15 text-[#FFD700]">
+                      DELAYED DATA (Free Plan 24h Lag)
                     </span>
                   </div>
                   {renderStatusBadge(metalflow?.status)}

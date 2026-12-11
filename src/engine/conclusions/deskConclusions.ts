@@ -72,27 +72,34 @@ export function buildRiskDeskConclusion(input: {
     };
   }
 
+  const exceedsDailyDrawdown = Boolean(verifiedCalc.exceedsMaxDailyDrawdown);
+  const minLotOverRisk = Boolean(verifiedCalc.minLotExceedsRisk);
   const abovePolicy = riskSettings.riskPercent > maxSingleTradePolicyPct;
   const aboveRec = riskSettings.riskPercent > recommendedRiskPct;
   const poorRr = verifiedCalc.rr1 < 1.5;
   const unverifiedSpecs = !verifiedCalc.isBrokerVerified;
 
-  const compliant = !abovePolicy && !poorRr && !unverifiedSpecs;
-  const verdictTag = abovePolicy
-    ? 'EXCEEDS RISK CAP'
-    : poorRr
-      ? 'POOR REWARD-TO-RISK'
-      : unverifiedSpecs
-        ? 'VERIFY BROKER SPECS'
-        : aboveRec
-          ? 'ELEVATED RISK'
-          : 'MEETS RISK RULES';
+  const compliant = !exceedsDailyDrawdown && !minLotOverRisk && !abovePolicy && !poorRr && !unverifiedSpecs;
+  const verdictTag = exceedsDailyDrawdown
+    ? 'EXCEEDS DAILY CAP'
+    : minLotOverRisk
+      ? 'MIN LOT OVER-RISK'
+      : abovePolicy
+        ? 'EXCEEDS RISK CAP'
+        : poorRr
+          ? 'POOR REWARD-TO-RISK'
+          : unverifiedSpecs
+            ? 'VERIFY BROKER SPECS'
+            : aboveRec
+              ? 'ELEVATED RISK'
+              : 'MEETS RISK RULES';
 
-  const tone: ConclusionTone = abovePolicy
-    ? 'negative'
-    : poorRr || unverifiedSpecs || aboveRec
-      ? 'caution'
-      : 'positive';
+  const tone: ConclusionTone =
+    exceedsDailyDrawdown || minLotOverRisk || abovePolicy
+      ? 'negative'
+      : poorRr || unverifiedSpecs || aboveRec
+        ? 'caution'
+        : 'positive';
 
   return {
     moduleId: 'risk-desk',
@@ -100,15 +107,19 @@ export function buildRiskDeskConclusion(input: {
     verdictTag,
     tone,
     summary: compliant
-      ? `This ${symbol} ${direction} plan meets your configured risk rules: ${verifiedCalc.roundedLotSize.toFixed(2)} lots risks ${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)} (${riskSettings.riskPercent.toFixed(2)}%) for ${fmtUsd(verifiedCalc.rewardTp1Usd)} potential reward (1:${verifiedCalc.rr1.toFixed(2)} R:R).`
-      : abovePolicy
-        ? `Risk per trade (${riskSettings.riskPercent.toFixed(2)}%) exceeds the ${maxSingleTradePolicyPct.toFixed(1)}% single-trade safety cap — reduce risk before executing.`
-        : poorRr
-          ? `Reward-to-risk is only 1:${verifiedCalc.rr1.toFixed(2)}, which is below the 1:1.5 minimum needed for resilient expectancy.`
-          : unverifiedSpecs
-            ? `Position sizing (${verifiedCalc.roundedLotSize.toFixed(2)} lots, risking ${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}) uses unverified default broker contract specs — confirm specs before live trading.`
-            : `Trade size (${verifiedCalc.roundedLotSize.toFixed(2)} lots) is valid with 1:${verifiedCalc.rr1.toFixed(2)} R:R, though ${riskSettings.riskPercent.toFixed(2)}% risk is above the 1.0% institutional standard.`,
-    detected: `${direction} ${symbol} @ $${fmtPrice(entryPrice, dp)} · SL $${fmtPrice(stopLoss, dp)} (${verifiedCalc.slPips.toFixed(1)} pts) · TP $${fmtPrice(takeProfit, dp)} · Lot size ${verifiedCalc.roundedLotSize.toFixed(2)} · Risk ${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)} vs. Daily cap ${riskSettings.maxDailyDrawdownPercent.toFixed(1)}%.`,
+      ? `This ${symbol} ${direction} plan meets your configured risk rules: ${verifiedCalc.roundedLotSize.toFixed(2)} lots risks ${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)} (${verifiedCalc.actualRiskPercent.toFixed(2)}%) for ${fmtUsd(verifiedCalc.rewardTp1Usd)} potential reward (1:${verifiedCalc.rr1.toFixed(2)} R:R).`
+      : exceedsDailyDrawdown
+        ? `Actual trade risk (${verifiedCalc.actualRiskPercent.toFixed(2)}%, ${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}) exceeds your ${riskSettings.maxDailyDrawdownPercent.toFixed(1)}% daily drawdown cap — reduce size or widen stop/balance before executing.`
+        : minLotOverRisk
+          ? `Minimum lot floor (${verifiedCalc.roundedLotSize.toFixed(2)} lots) forces ${verifiedCalc.actualRiskPercent.toFixed(2)}% actual risk (${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}), exceeding your ${riskSettings.riskPercent.toFixed(2)}% configured limit.`
+          : abovePolicy
+            ? `Risk per trade (${riskSettings.riskPercent.toFixed(2)}%) exceeds the ${maxSingleTradePolicyPct.toFixed(1)}% single-trade safety cap — reduce risk before executing.`
+            : poorRr
+              ? `Reward-to-risk is only 1:${verifiedCalc.rr1.toFixed(2)}, which is below the 1:1.5 minimum needed for resilient expectancy.`
+              : unverifiedSpecs
+                ? `Position sizing (${verifiedCalc.roundedLotSize.toFixed(2)} lots, risking ${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}) uses unverified default broker contract specs — confirm specs before live trading.`
+                : `Trade size (${verifiedCalc.roundedLotSize.toFixed(2)} lots) is valid with 1:${verifiedCalc.rr1.toFixed(2)} R:R, though ${riskSettings.riskPercent.toFixed(2)}% risk is above the 1.0% institutional standard.`,
+    detected: `${direction} ${symbol} @ $${fmtPrice(entryPrice, dp)} · SL $${fmtPrice(stopLoss, dp)} (${verifiedCalc.slPips.toFixed(1)} pts) · TP $${fmtPrice(takeProfit, dp)} · Lot size ${verifiedCalc.roundedLotSize.toFixed(2)} · Actual risk ${verifiedCalc.actualRiskPercent.toFixed(2)}% (${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}) vs. Daily cap ${riskSettings.maxDailyDrawdownPercent.toFixed(1)}%.`,
     meaning:
       verifiedCalc.rr1 >= 2
         ? `With a 1:${verifiedCalc.rr1.toFixed(2)} payoff ratio, you only need to win about ${verifiedCalc.breakEvenWinRatePct.toFixed(1)}% of similar trades to break even before execution costs.`
@@ -117,20 +128,26 @@ export function buildRiskDeskConclusion(input: {
       verifiedCalc.rr1 >= 1.5
         ? `Stop loss is clearly defined and potential reward (${fmtUsd(verifiedCalc.rewardTp1Usd)}) outweighs planned risk (${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}).`
         : `Exact dollar loss at stop-out (${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}) is transparently calculated upfront.`,
-    keyRisk: abovePolicy
-      ? `Risking ${riskSettings.riskPercent.toFixed(2)}% per trade means just a few consecutive losses can breach your ${riskSettings.maxDailyDrawdownPercent.toFixed(1)}% daily drawdown limit.`
-      : unverifiedSpecs
-        ? 'If your live broker uses a different contract size or tick value for XAU/USD, real dollar risk could differ from this estimate.'
-        : poorRr
-          ? 'Taking trades below 1:1.5 R:R makes recovery difficult after a losing streak.'
-          : 'Slippage during major economic releases can widen real stop-loss fill distance.',
-    nextAction: abovePolicy
-      ? 'Click Reset to 1.0% Recommended Risk before placing the order.'
-      : unverifiedSpecs
-        ? 'Verify your broker’s XAU/USD contract size and tick value, then click Confirm Broker Specs.'
-        : poorRr
-          ? 'Wait for a better entry closer to support/resistance or widen the target to at least 1:2 R:R.'
-          : 'Confirm the Dashboard/Analytics verdict agrees with this direction before executing.',
+    keyRisk:
+      verifiedCalc.riskLimitWarning ??
+      (abovePolicy
+        ? `Risking ${riskSettings.riskPercent.toFixed(2)}% per trade means just a few consecutive losses can breach your ${riskSettings.maxDailyDrawdownPercent.toFixed(1)}% daily drawdown limit.`
+        : unverifiedSpecs
+          ? 'If your live broker uses a different contract size or tick value for XAU/USD, real dollar risk could differ from this estimate.'
+          : poorRr
+            ? 'Taking trades below 1:1.5 R:R makes recovery difficult after a losing streak.'
+            : 'Slippage during major economic releases can widen real stop-loss fill distance.'),
+    nextAction: exceedsDailyDrawdown
+      ? 'Do NOT execute this trade as sized; widen the account balance, tighten Risk %, or skip setups that breach your daily drawdown budget.'
+      : minLotOverRisk
+        ? 'Either accept the higher minimum-lot dollar risk explicitly or wait for a tighter stop distance that fits inside your risk budget.'
+        : abovePolicy
+          ? 'Click Reset to 1.0% Recommended Risk before placing the order.'
+          : unverifiedSpecs
+            ? 'Verify your broker’s XAU/USD contract size and tick value, then click Confirm Broker Specs.'
+            : poorRr
+              ? 'Wait for a better entry closer to support/resistance or widen the target to at least 1:2 R:R.'
+              : 'Confirm the Dashboard/Analytics verdict agrees with this direction before executing.',
     confidence: unverifiedSpecs ? 'MODERATE' : 'HIGH',
     confidenceReason: unverifiedSpecs
       ? 'Math is exact, but contract specs have not been confirmed against your live broker yet.'
@@ -501,5 +518,48 @@ export function buildSettingsDiagnosticsConclusion(input: {
       : 'Export periodic Strategy Lab JSON backups and CSV trade logs to preserve your research history.',
     confidence: 'HIGH',
     confidenceReason: 'Direct runtime telemetry from REST status and browser storage checks.',
+  };
+}
+
+// ============================================================================
+// 5. BACKUP & RECOVERY CENTRE CONCLUSION
+// ============================================================================
+
+export function buildBackupRecoveryConclusion(input: {
+  totalRecords: number;
+  lastBackupUtc: string | null;
+  lastRestoreUtc: string | null;
+  hasSafetyBackup: boolean;
+  needsBackupWarning: boolean;
+}): ModuleConclusion {
+  const { totalRecords, lastBackupUtc, lastRestoreUtc, hasSafetyBackup, needsBackupWarning } = input;
+  const neverBackedUp = !lastBackupUtc && totalRecords > 0;
+
+  return {
+    moduleId: 'backup-recovery',
+    title: 'Workspace Protection & Recovery Conclusion',
+    verdictTag: neverBackedUp
+      ? 'BACKUP REQUIRED'
+      : needsBackupWarning
+        ? 'BACKUP RECOMMENDED'
+        : 'PROTECTED LOCALLY',
+    tone: neverBackedUp ? 'negative' : needsBackupWarning ? 'caution' : 'positive',
+    summary: neverBackedUp
+      ? `You have ${totalRecords} local workspace record(s) with zero exported backup snapshots recorded yet — export a JSON backup file now.`
+      : needsBackupWarning
+        ? `${totalRecords} local record(s) are active and your previous backup is outdated or unverified — download a fresh snapshot.`
+        : `Your ${totalRecords} local workspace record(s) have a verified backup (${lastBackupUtc})${hasSafetyBackup ? ' plus a pre-restore safety snapshot' : ''}.`,
+    detected: `Total records: ${totalRecords} · Last backup: ${lastBackupUtc ?? 'None recorded'} · Last restore: ${lastRestoreUtc ?? 'None'} · Safety backup ready: ${hasSafetyBackup ? 'Yes' : 'On next restore'}.`,
+    meaning:
+      'Browser localStorage data (strategies, paper trades, alerts, risk preferences, and manual S&R levels) is not pushed to GitHub — external JSON backups are your sole durable copy across browser clears or new devices.',
+    keyPositive:
+      'Backups exclude API keys and secrets automatically, validate SHA/integrity checksums on import, and capture a safety snapshot before restoring.',
+    keyRisk:
+      'Clearing site data or switching browsers without a downloaded .json backup file will permanently erase local strategies and trade history.',
+    nextAction: neverBackedUp || needsBackupWarning
+      ? 'Click Create Full Backup and Download Backup (.json) to save an off-browser copy right now.'
+      : 'Keep your downloaded JSON backup outside the browser and test selective/full restore before major workspace edits.',
+    confidence: 'HIGH',
+    confidenceReason: 'Direct inventory across all registered localStorage persistence modules.',
   };
 }

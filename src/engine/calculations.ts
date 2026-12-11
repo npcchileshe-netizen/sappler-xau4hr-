@@ -417,6 +417,10 @@ export interface VerifiedPositionSizeResult {
   readonly rawLotSize: number;
   readonly roundedLotSize: number;
   readonly clippedByMinMax: boolean;
+  readonly minLotExceedsRisk: boolean;
+  readonly exceedsMaxDailyDrawdown: boolean;
+  readonly actualRiskPercent: number;
+  readonly riskLimitWarning: string | null;
   readonly units: number;
   readonly monetaryRisk: number;
   readonly actualRiskAtRoundedLot: number;
@@ -519,6 +523,13 @@ export function calculateVerifiedPositionSize(params: {
       rawLotSize: 0,
       roundedLotSize: 0,
       clippedByMinMax: false,
+      minLotExceedsRisk: false,
+      exceedsMaxDailyDrawdown: false,
+      actualRiskPercent: 0,
+      riskLimitWarning:
+        missingFields.length > 0
+          ? `Position sizing cannot be computed reliably: missing ${missingFields.join(', ')}.`
+          : `Position sizing blocked: ${geom.errors[0] ?? 'invalid directional trade geometry'}.`,
       units: 0,
       monetaryRisk: Number.isFinite(accountBalance * (riskPercent / 100))
         ? Number((accountBalance * (riskPercent / 100)).toFixed(2))
@@ -566,6 +577,22 @@ export function calculateVerifiedPositionSize(params: {
   const clippedByMinMax = steppedLot < volumeMin || steppedLot > volumeMax;
 
   const actualRiskAtRoundedLot = Number((roundedLotSize * lossPerLotAtSl).toFixed(2));
+  const actualRiskPercent =
+    accountBalance > 0 ? Number(((actualRiskAtRoundedLot / accountBalance) * 100).toFixed(2)) : 0;
+  const minLotExceedsRisk = steppedLot < volumeMin && actualRiskAtRoundedLot > monetaryRisk * 1.02;
+  const exceedsMaxDailyDrawdown =
+    actualRiskPercent > Math.max(0.1, maxDailyDrawdownPercent) ||
+    riskPercent > Math.max(0.1, maxDailyDrawdownPercent);
+
+  let riskLimitWarning: string | null = null;
+  if (exceedsMaxDailyDrawdown) {
+    riskLimitWarning = `Actual risk at minimum tradable lot (${actualRiskPercent.toFixed(2)}%, ${brokerSpec.accountCurrency} ${actualRiskAtRoundedLot.toFixed(2)}) exceeds the ${maxDailyDrawdownPercent.toFixed(1)}% daily drawdown limit. Widen balance, tighten stop distance safely, or stand aside.`;
+  } else if (minLotExceedsRisk) {
+    riskLimitWarning = `Raw ideal size (${rawLotSize.toFixed(4)} lots) is below broker minimum (${volumeMin} lots). Clamping to ${volumeMin} lots raises actual risk to ${actualRiskPercent.toFixed(2)}% (${brokerSpec.accountCurrency} ${actualRiskAtRoundedLot.toFixed(2)}), above your ${riskPercent.toFixed(2)}% target.`;
+  } else if (steppedLot > volumeMax) {
+    riskLimitWarning = `Computed size exceeded broker maximum (${volumeMax} lots) and was capped at ${volumeMax} lots.`;
+  }
+
   const rewardTp1Usd = Number((roundedLotSize * geom.rewardTp1Distance * valuePerPointPerLot).toFixed(2));
   const rewardTp2Usd =
     geom.rewardTp2Distance !== null
@@ -580,7 +607,7 @@ export function calculateVerifiedPositionSize(params: {
   const breakEvenWinRatePct = Number(((1 / (1 + Math.max(geom.rr1, 1e-6))) * 100).toFixed(1));
   const consecutiveLossesToDailyCap = Math.max(
     1,
-    Math.floor(maxDailyDrawdownPercent / Math.max(0.01, riskPercent))
+    Math.floor(maxDailyDrawdownPercent / Math.max(0.01, actualRiskPercent || riskPercent))
   );
 
   return Object.freeze({
@@ -592,6 +619,10 @@ export function calculateVerifiedPositionSize(params: {
     rawLotSize: Number(rawLotSize.toFixed(4)),
     roundedLotSize,
     clippedByMinMax,
+    minLotExceedsRisk,
+    exceedsMaxDailyDrawdown,
+    actualRiskPercent,
+    riskLimitWarning,
     units,
     monetaryRisk: Number(monetaryRisk.toFixed(2)),
     actualRiskAtRoundedLot,
@@ -607,7 +638,7 @@ export function calculateVerifiedPositionSize(params: {
     effectiveLeverage,
     breakEvenWinRatePct,
     consecutiveLossesToDailyCap,
-    formulaSummary: `Risk ${brokerSpec.accountCurrency} ${monetaryRisk.toFixed(2)} ÷ (SL ${geom.riskDistance.toFixed(decimalPlaces)} × ${valuePerPointPerLot.toFixed(2)}/pt/lot) = ${rawLotSize.toFixed(4)} → ${roundedLotSize} lots (step ${lotStep}).`,
+    formulaSummary: `Risk ${brokerSpec.accountCurrency} ${monetaryRisk.toFixed(2)} ÷ (SL ${geom.riskDistance.toFixed(decimalPlaces)} × ${valuePerPointPerLot.toFixed(2)}/pt/lot) = ${rawLotSize.toFixed(4)} → ${roundedLotSize} lots (step ${lotStep}, actual risk ${actualRiskPercent.toFixed(2)}%).`,
   });
 }
 

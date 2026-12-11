@@ -237,6 +237,10 @@ export function sanitizeNewsArray(raw: unknown): EconomicNews[] {
         typeof item.publishedTime === 'string' && item.publishedTime.trim()
           ? item.publishedTime
           : new Date().toISOString(),
+      publishedAtUtc:
+        typeof item.publishedAtUtc === 'string' && item.publishedAtUtc.trim()
+          ? item.publishedAtUtc
+          : null,
       sentiment:
         item.sentiment === 'BULLISH' || item.sentiment === 'BEARISH' ? item.sentiment : 'NEUTRAL',
       currency: typeof item.currency === 'string' && item.currency.trim() ? item.currency : 'USD',
@@ -244,6 +248,14 @@ export function sanitizeNewsArray(raw: unknown): EconomicNews[] {
       forecast: typeof item.forecast === 'string' ? item.forecast : null,
       previous: typeof item.previous === 'string' ? item.previous : null,
       isCalendarEvent: Boolean(item.isCalendarEvent),
+      isCommentaryOnly:
+        typeof item.isCommentaryOnly === 'boolean'
+          ? item.isCommentaryOnly
+          : !Boolean(item.isCalendarEvent),
+      goldImplication:
+        typeof item.goldImplication === 'string' && item.goldImplication.trim()
+          ? item.goldImplication.trim()
+          : null,
       url: typeof item.url === 'string' ? item.url : undefined,
     }));
 }
@@ -304,8 +316,16 @@ export function sanitizeRiskSettings(raw: unknown, fallback: RiskSettings): Risk
   };
 }
 
+export type OperationalFeedLabel =
+  | 'LIVE DATA'
+  | 'DELAYED DATA'
+  | 'STALE DATA'
+  | 'CONNECTION ERROR'
+  | 'HISTORICAL DATA';
+
 /**
- * Classifies the Market Data API state independently from local browser storage and Development HMR.
+ * Classifies the Market Data API state independently from local browser storage and Development HMR,
+ * mapping strictly onto honest operational labels (never labeling stale/historical data as live).
  */
 export function deriveMarketApiStatus(
   connectionState: MarketConnectionState,
@@ -313,57 +333,102 @@ export function deriveMarketApiStatus(
   symbol: string,
   timeframe: TimeframeCode,
   nowMs: number = Date.now()
-): MarketApiStatusSummary {
-  const interval = TIMEFRAME_SPECS[timeframe]?.apiInterval ?? '1day';
+): MarketApiStatusSummary & {
+  operationalLabel: OperationalFeedLabel;
+  lastUpdatedEpochMs: number | null;
+} {
+  const interval = TIMEFRAME_SPECS[timeframe]?.apiInterval ?? '4h';
   const entry = seriesCache[`${symbol}_${interval}`];
   const hasCandles = Boolean(entry && Array.isArray(entry.candles) && entry.candles.length > 0);
-  const ageMs = entry?.fetchedAtMillis ? Math.max(0, nowMs - entry.fetchedAtMillis) : Infinity;
+  const fetchedMs = entry?.fetchedAtMillis && entry.fetchedAtMillis > 0 ? entry.fetchedAtMillis : null;
+  const ageMs = fetchedMs !== null ? Math.max(0, nowMs - fetchedMs) : Infinity;
+  const isIntraday =
+    interval === '1min' ||
+    interval === '5min' ||
+    interval === '15min' ||
+    interval === '30min' ||
+    interval === '1h' ||
+    interval === '4h';
+  const staleThresholdMs = isIntraday ? 15 * 60_000 : 30 * 60_000;
+  const delaySec = entry?.delaySeconds ?? connectionState.delaySeconds ?? null;
 
-  if (connectionState.status === 'LIVE' && hasCandles) {
-    if (ageMs > 30 * 60_000) {
-      return {
-        status: 'API_STALE_DATA',
-        label: 'API STALE DATA',
-        detail: `${connectionState.provider} data last refreshed ${Math.round(ageMs / 60_000)}m ago (${timeframe}).`,
-      };
-    }
+  const isErrorConn =
+    connectionState.status === 'ERROR' ||
+    connectionState.status === 'MISSING_KEY' ||
+    connectionState.status === 'RATE_LIMITED' ||
+    connectionState.status === 'LIMITED_ACCESS' ||
+    connectionState.status === 'UNSUPPORTED_SYMBOL' ||
+    connectionState.status === 'UNSUPPORTED_TIMEFRAME';
+
+  if (isErrorConn) {
+    return {
+      status: hasCandles ? (ageMs > staleThresholdMs ? 'API_STALE_DATA' : 'API_CACHED_DATA') : 'API_UNAVAILABLE',
+      label: hasCandles ? 'CONNECTION ERROR (HIST. CACHED)' : 'CONNECTION ERROR',
+      operationalLabel: 'CONNECTION ERROR',
+      lastUpdatedEpochMs: fetchedMs ?? connectionState.lastUpdatedEpochMillis ?? null,
+      detail:
+        connectionState.errorMessage ??
+        `${connectionState.provider} retrieval reported ${connectionState.status}.${hasCandles ? ` Showing stored ${timeframe} historical candles.` : ''}`,
+    };
+  }
+
+  if (hasCandles && typeof delaySec === 'number' && delaySec > 60) {
+    return {
+      status: 'API_CACHED_DATA',
+      label: 'DELAYED DATA',
+      operationalLabel: 'DELAYED DATA',
+      lastUpdatedEpochMs: fetchedMs,
+      detail: `${connectionState.provider} reports a ${Math.round(delaySec / 60)}m provider delay on ${timeframe} (${entry?.candles.length ?? 0} bars).`,
+    };
+  }
+
+  if (hasCandles && ageMs > staleThresholdMs) {
+    return {
+      status: 'API_STALE_DATA',
+      label: 'STALE DATA',
+      operationalLabel: 'STALE DATA',
+      lastUpdatedEpochMs: fetchedMs,
+      detail: `${connectionState.provider} ${timeframe} data last updated ${Math.round(ageMs / 60_000)}m ago (exceeds freshness limit).`,
+    };
+  }
+
+  const freshMaxMs = isIntraday ? 5 * 60_000 : 10 * 60_000;
+
+  if (hasCandles && (entry?.isHistoricalCache || ageMs > freshMaxMs)) {
+    return {
+      status: 'API_CACHED_DATA',
+      label: 'HISTORICAL DATA',
+      operationalLabel: 'HISTORICAL DATA',
+      lastUpdatedEpochMs: fetchedMs,
+      detail: `Displaying stored ${timeframe} historical candles (${entry?.candles.length ?? 0} bars) pending live REST refresh.`,
+    };
+  }
+
+  if ((connectionState.status === 'LIVE' || connectionState.status === 'CACHED') && hasCandles) {
     return {
       status: 'API_CONNECTED',
-      label: 'API CONNECTED',
+      label: 'LIVE DATA',
+      operationalLabel: 'LIVE DATA',
+      lastUpdatedEpochMs: fetchedMs,
       detail: `${connectionState.provider} REST verified (${timeframe} • ${entry?.candles.length ?? 0} bars).`,
     };
   }
 
-  if (connectionState.status === 'CACHED' || connectionState.status === 'RATE_LIMITED') {
-    if (hasCandles && ageMs > 30 * 60_000) {
-      return {
-        status: 'API_STALE_DATA',
-        label: 'API STALE DATA',
-        detail: `Serving aged cached ${timeframe} series (${Math.round(ageMs / 60_000)}m old).`,
-      };
-    }
-    if (hasCandles) {
-      return {
-        status: 'API_CACHED_DATA',
-        label: 'API CACHED DATA',
-        detail: `${connectionState.provider} cached ${timeframe} series active (${entry?.candles.length ?? 0} bars).`,
-      };
-    }
-  }
-
   if (hasCandles) {
     return {
-      status: ageMs > 30 * 60_000 ? 'API_STALE_DATA' : 'API_CACHED_DATA',
-      label: ageMs > 30 * 60_000 ? 'API STALE DATA' : 'API CACHED DATA',
-      detail:
-        connectionState.errorMessage ??
-        `Using local cached ${timeframe} series while live refresh is unavailable.`,
+      status: 'API_CACHED_DATA',
+      label: 'HISTORICAL DATA',
+      operationalLabel: 'HISTORICAL DATA',
+      lastUpdatedEpochMs: fetchedMs,
+      detail: `${connectionState.provider} cached ${timeframe} historical candles active (${entry?.candles.length ?? 0} bars).`,
     };
   }
 
   return {
     status: 'API_UNAVAILABLE',
-    label: 'API UNAVAILABLE',
+    label: 'CONNECTION ERROR',
+    operationalLabel: 'CONNECTION ERROR',
+    lastUpdatedEpochMs: connectionState.lastUpdatedEpochMillis ?? null,
     detail:
       connectionState.errorMessage ??
       `No verified ${symbol} ${timeframe} data loaded from ${connectionState.provider}.`,

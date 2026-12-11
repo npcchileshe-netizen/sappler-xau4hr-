@@ -7,20 +7,42 @@ import type {
   VerifiedInstrumentRecord,
 } from '../types/argon';
 import { TIMEFRAME_SPECS } from '../types/argon';
+import { formatZambiaCat } from '../utils/timezone';
 
 export type MarketDataFreshnessStatus = 'FRESH' | 'CACHED' | 'STALE' | 'UNAVAILABLE';
 export type SnapshotMetricStatus = 'AVAILABLE' | 'STALE' | 'UNAVAILABLE';
+export type OperationalMarketDataStatus =
+  | 'LIVE_DATA'
+  | 'DELAYED_DATA'
+  | 'STALE_DATA'
+  | 'CONNECTION_ERROR'
+  | 'HISTORICAL_DATA';
+export type OperationalMarketDataLabel =
+  | 'LIVE DATA'
+  | 'DELAYED DATA'
+  | 'STALE DATA'
+  | 'CONNECTION ERROR'
+  | 'HISTORICAL DATA';
 
 export interface MarketPriceSnapshot {
   status: MarketDataFreshnessStatus;
+  operationalStatus: OperationalMarketDataStatus;
+  operationalStatusLabel: OperationalMarketDataLabel;
   price: number | null;
   provider: MarketProviderName | null;
   sourceTimeframe: TimeframeCode | null;
   retrievedAtUtc: string | null;
+  retrievedAtCat: string | null;
   retrievedAtEpochMs: number | null;
   latestCandleUtc: string | null;
   latestCandleTimestamp: number | null;
+  latestCandleIsComplete: boolean | null;
+  latestCompletedCandleUtc: string | null;
+  latestFormingCandleUtc: string | null;
   ageSeconds: number | null;
+  delaySeconds: number | null;
+  bidAskAvailable: boolean;
+  bidAskNote: string;
   isFromCache: boolean;
   freshnessDetail: string;
 }
@@ -153,35 +175,95 @@ function isIntradayInterval(interval: string): boolean {
   );
 }
 
+function resolveOperationalLabel(status: OperationalMarketDataStatus): OperationalMarketDataLabel {
+  switch (status) {
+    case 'LIVE_DATA':
+      return 'LIVE DATA';
+    case 'DELAYED_DATA':
+      return 'DELAYED DATA';
+    case 'STALE_DATA':
+      return 'STALE DATA';
+    case 'CONNECTION_ERROR':
+      return 'CONNECTION ERROR';
+    case 'HISTORICAL_DATA':
+      return 'HISTORICAL DATA';
+  }
+}
+
 function classifyFreshness(params: {
   fetchedAtMs: number;
   interval: string;
   isFromCache: boolean;
+  isHistoricalCache?: boolean;
+  delaySeconds?: number | null;
   connectionStatus?: MarketConnectionState['status'] | null;
   nowMs: number;
-}): { status: MarketDataFreshnessStatus; ageSeconds: number } {
-  const { fetchedAtMs, interval, isFromCache, connectionStatus, nowMs } = params;
-  const ageMs = Math.max(0, nowMs - fetchedAtMs);
-  const ageSeconds = Math.round(ageMs / 1000);
+}): {
+  status: MarketDataFreshnessStatus;
+  operationalStatus: OperationalMarketDataStatus;
+  ageSeconds: number;
+} {
+  const {
+    fetchedAtMs,
+    interval,
+    isFromCache,
+    isHistoricalCache = false,
+    delaySeconds = null,
+    connectionStatus,
+    nowMs,
+  } = params;
+  const ageMs = fetchedAtMs > 0 ? Math.max(0, nowMs - fetchedAtMs) : Infinity;
+  const ageSeconds = Number.isFinite(ageMs) ? Math.round(ageMs / 1000) : 999999;
 
   const isIntraday = isIntradayInterval(interval);
   const freshMaxMs = isIntraday ? 5 * 60_000 : 10 * 60_000;
   const staleThresholdMs = isIntraday ? 15 * 60_000 : 30 * 60_000;
 
-  if (ageMs > staleThresholdMs) {
-    return { status: 'STALE', ageSeconds };
-  }
-
-  if (
-    isFromCache ||
-    connectionStatus === 'CACHED' ||
+  const hasConnectionError =
+    connectionStatus === 'ERROR' ||
+    connectionStatus === 'MISSING_KEY' ||
     connectionStatus === 'RATE_LIMITED' ||
-    ageMs > freshMaxMs
-  ) {
-    return { status: 'CACHED', ageSeconds };
+    connectionStatus === 'LIMITED_ACCESS' ||
+    connectionStatus === 'UNSUPPORTED_TIMEFRAME' ||
+    connectionStatus === 'UNSUPPORTED_SYMBOL';
+
+  if (hasConnectionError) {
+    return {
+      status: ageMs > staleThresholdMs ? 'STALE' : 'CACHED',
+      operationalStatus: 'CONNECTION_ERROR',
+      ageSeconds,
+    };
   }
 
-  return { status: 'FRESH', ageSeconds };
+  if (typeof delaySeconds === 'number' && delaySeconds > 60) {
+    return {
+      status: 'CACHED',
+      operationalStatus: 'DELAYED_DATA',
+      ageSeconds,
+    };
+  }
+
+  if (!Number.isFinite(ageMs) || ageMs > staleThresholdMs) {
+    return {
+      status: 'STALE',
+      operationalStatus: 'STALE_DATA',
+      ageSeconds,
+    };
+  }
+
+  if (isHistoricalCache || ageMs > freshMaxMs) {
+    return {
+      status: 'CACHED',
+      operationalStatus: 'HISTORICAL_DATA',
+      ageSeconds,
+    };
+  }
+
+  return {
+    status: isFromCache || connectionStatus === 'CACHED' ? 'CACHED' : 'FRESH',
+    operationalStatus: 'LIVE_DATA',
+    ageSeconds,
+  };
 }
 
 function getSeriesForSymbol(
@@ -269,14 +351,23 @@ export function buildMarketSnapshot(input: MarketSnapshotInput): MarketSnapshotR
         evaluatedAtUtc,
         price: {
           status: freshness.status,
+          operationalStatus: freshness.operationalStatus,
+          operationalStatusLabel: resolveOperationalLabel(freshness.operationalStatus),
           price: spotRec.price,
           provider: 'Twelve Data',
           sourceTimeframe: null,
           retrievedAtUtc: formatUtcTimestamp(fetchedMs),
+          retrievedAtCat: formatZambiaCat(fetchedMs),
           retrievedAtEpochMs: fetchedMs,
           latestCandleUtc: null,
           latestCandleTimestamp: null,
+          latestCandleIsComplete: null,
+          latestCompletedCandleUtc: null,
+          latestFormingCandleUtc: null,
           ageSeconds: freshness.ageSeconds,
+          delaySeconds: input.connectionState?.delaySeconds ?? null,
+          bidAskAvailable: false,
+          bidAskNote: 'Bid/Ask spread unavailable on REST spot feed (spot price only).',
           isFromCache: true,
           freshnessDetail: `REST spot snapshot retrieved ${formatAgeLabel(freshness.ageSeconds)} via Twelve Data (candle history not yet loaded).`,
         },
@@ -319,16 +410,27 @@ export function buildMarketSnapshot(input: MarketSnapshotInput): MarketSnapshotR
       evaluatedAtUtc,
       price: {
         status: 'UNAVAILABLE',
+        operationalStatus: 'CONNECTION_ERROR',
+        operationalStatusLabel: 'CONNECTION ERROR',
         price: null,
         provider: input.preferredProvider ?? input.connectionState?.provider ?? null,
         sourceTimeframe: null,
         retrievedAtUtc: null,
+        retrievedAtCat: null,
         retrievedAtEpochMs: null,
         latestCandleUtc: null,
         latestCandleTimestamp: null,
+        latestCandleIsComplete: null,
+        latestCompletedCandleUtc: null,
+        latestFormingCandleUtc: null,
         ageSeconds: null,
+        delaySeconds: input.connectionState?.delaySeconds ?? null,
+        bidAskAvailable: false,
+        bidAskNote: 'Bid/Ask unavailable — awaiting REST response.',
         isFromCache: false,
-        freshnessDetail: 'Awaiting verified market data from active provider.',
+        freshnessDetail:
+          input.connectionState?.errorMessage ??
+          'Awaiting verified market data from active provider.',
       },
       dailyChange: {
         status: 'UNAVAILABLE',
@@ -368,8 +470,6 @@ export function buildMarketSnapshot(input: MarketSnapshotInput): MarketSnapshotR
   );
 
   // 3. Pick canonical anchor series for Current Price
-  // Prefer most recently fetched same-provider series; when two series are fetched within 90s
-  // of each other, prefer intraday (and finer interval) over D1/W1 so price & 24H range align tightly.
   const rankedPriceCandidates = [...sameProviderSeries].sort((a, b) => {
     const fetchDelta = b.fetchedAtMillis - a.fetchedAtMillis;
     if (Math.abs(fetchDelta) > 90_000) return fetchDelta;
@@ -378,7 +478,6 @@ export function buildMarketSnapshot(input: MarketSnapshotInput): MarketSnapshotR
     const bIntraday = isIntradayInterval(b.interval) ? 1 : 0;
     if (aIntraday !== bIntraday) return bIntraday - aIntraday;
 
-    // Prefer active selected timeframe if tied on recency & intraday status
     if (activeApiInterval) {
       if (a.interval === activeApiInterval && b.interval !== activeApiInterval) return -1;
       if (b.interval === activeApiInterval && a.interval !== activeApiInterval) return 1;
@@ -394,6 +493,20 @@ export function buildMarketSnapshot(input: MarketSnapshotInput): MarketSnapshotR
   const anchorPrice = anchorCandle.close;
   const anchorTf = INTERVAL_TO_TIMEFRAME[anchorSeries.interval] ?? null;
 
+  let latestCompletedCandle: CandleStick | null = null;
+  let latestFormingCandle: CandleStick | null = null;
+  for (let i = anchorSeries.candles.length - 1; i >= 0; i--) {
+    const c = anchorSeries.candles[i];
+    if (c.isComplete === false && !latestFormingCandle) {
+      latestFormingCandle = c;
+    } else if (c.isComplete !== false && !latestCompletedCandle) {
+      latestCompletedCandle = c;
+    }
+    if (latestCompletedCandle && (anchorCandle.isComplete !== false || latestFormingCandle)) {
+      break;
+    }
+  }
+
   const isActiveConnectionForSymbol =
     input.connectionState &&
     input.connectionState.primarySymbol.trim().toUpperCase() === symbol &&
@@ -403,37 +516,68 @@ export function buildMarketSnapshot(input: MarketSnapshotInput): MarketSnapshotR
     Boolean(anchorSeries.fromCache) ||
     (Boolean(isActiveConnectionForSymbol) && input.connectionState?.status === 'CACHED');
 
+  const delaySeconds =
+    anchorSeries.delaySeconds ??
+    (isActiveConnectionForSymbol ? (input.connectionState?.delaySeconds ?? null) : null);
+
   const priceFreshness = classifyFreshness({
     fetchedAtMs: anchorSeries.fetchedAtMillis,
     interval: anchorSeries.interval,
     isFromCache,
+    isHistoricalCache: Boolean(anchorSeries.isHistoricalCache),
+    delaySeconds,
     connectionStatus: isActiveConnectionForSymbol ? input.connectionState?.status : null,
     nowMs,
   });
 
-  const latestCandleUtc = anchorCandle.datetimeUtc
-    ? anchorCandle.datetimeUtc.endsWith('UTC')
-      ? anchorCandle.datetimeUtc
-      : `${anchorCandle.datetimeUtc} UTC`
-    : formatUtcTimestamp(anchorCandle.timestamp);
+  const formatCandleUtc = (c: CandleStick | null): string | null => {
+    if (!c) return null;
+    if (c.datetimeUtc) {
+      return c.datetimeUtc.endsWith('UTC') ? c.datetimeUtc : `${c.datetimeUtc} UTC`;
+    }
+    return formatUtcTimestamp(c.timestamp);
+  };
+
+  const latestCandleUtc = formatCandleUtc(anchorCandle);
+  const latestCompletedCandleUtc = formatCandleUtc(latestCompletedCandle);
+  const latestFormingCandleUtc = formatCandleUtc(latestFormingCandle);
 
   const freshnessPrefix =
-    priceFreshness.status === 'FRESH'
-      ? 'REST snapshot retrieved'
-      : priceFreshness.status === 'CACHED'
-        ? 'Cached REST snapshot from'
-        : 'Stale REST snapshot from';
+    priceFreshness.operationalStatus === 'LIVE_DATA'
+      ? 'Live REST snapshot retrieved'
+      : priceFreshness.operationalStatus === 'DELAYED_DATA'
+        ? 'Delayed provider snapshot retrieved'
+        : priceFreshness.operationalStatus === 'CONNECTION_ERROR'
+          ? 'Connection error on latest refresh; last stored snapshot from'
+          : priceFreshness.operationalStatus === 'STALE_DATA'
+            ? 'Stale snapshot from'
+            : 'Stored historical snapshot from';
+
+  const bidAskAvailable =
+    Boolean(anchorSeries.bidAskAvailable) ||
+    (Boolean(isActiveConnectionForSymbol) && Boolean(input.connectionState?.bidAskAvailable));
 
   const priceSnapshot: MarketPriceSnapshot = {
     status: priceFreshness.status,
+    operationalStatus: priceFreshness.operationalStatus,
+    operationalStatusLabel: resolveOperationalLabel(priceFreshness.operationalStatus),
     price: anchorPrice,
     provider: activeProvider,
     sourceTimeframe: anchorTf,
-    retrievedAtUtc: formatUtcTimestamp(anchorSeries.fetchedAtMillis),
+    retrievedAtUtc: anchorSeries.fetchedAtMillis > 0 ? formatUtcTimestamp(anchorSeries.fetchedAtMillis) : null,
+    retrievedAtCat: anchorSeries.fetchedAtMillis > 0 ? formatZambiaCat(anchorSeries.fetchedAtMillis) : null,
     retrievedAtEpochMs: anchorSeries.fetchedAtMillis,
     latestCandleUtc,
     latestCandleTimestamp: anchorCandle.timestamp,
+    latestCandleIsComplete: anchorCandle.isComplete !== false,
+    latestCompletedCandleUtc,
+    latestFormingCandleUtc,
     ageSeconds: priceFreshness.ageSeconds,
+    delaySeconds,
+    bidAskAvailable,
+    bidAskNote: bidAskAvailable
+      ? 'Bid/Ask quote supplied by provider.'
+      : `Bid/Ask unavailable on ${activeProvider} REST OHLC/Spot tier (spot close shown).`,
     isFromCache,
     freshnessDetail: `${freshnessPrefix} ${formatAgeLabel(priceFreshness.ageSeconds)} via ${activeProvider} (${anchorTf ?? anchorSeries.interval} • WebSocket suspended).`,
   };
@@ -460,7 +604,6 @@ export function buildMarketSnapshot(input: MarketSnapshotInput): MarketSnapshotR
     const validD1 = d1Series.candles.filter(isValidCandle);
     const anchorDateUtc = formatUtcDate(anchorCandle.timestamp);
 
-    // Prefer the latest completed D1 candle strictly prior to the anchor UTC calendar day.
     let prevCompletedD1: CandleStick | null = null;
     for (let i = validD1.length - 1; i >= 0; i--) {
       const bar = validD1[i];
@@ -471,7 +614,6 @@ export function buildMarketSnapshot(input: MarketSnapshotInput): MarketSnapshotR
       }
     }
 
-    // Fallback when anchor is itself the most recent completed D1 close (e.g., weekend/session close)
     if (!prevCompletedD1 && validD1.length >= 2) {
       const secondLast = validD1[validD1.length - 2];
       if (secondLast.isComplete !== false) {
@@ -522,12 +664,10 @@ export function buildMarketSnapshot(input: MarketSnapshotInput): MarketSnapshotR
     const intervalMs = (INTERVAL_MINUTES[s.interval] ?? 60) * 60_000;
     const spanMs =
       validBars[validBars.length - 1].timestamp + intervalMs - validBars[0].timestamp;
-    // Require at least 20h of loaded span for M5 so we don't prefer a 10h M5 cache over H1/H4
     if (s.interval === '5min' && spanMs < 20 * HOUR_MS) return false;
     return true;
   });
 
-  // Sort eligible intraday series: freshest first (within 2-minute recency band, prefer finer granularity)
   eligibleIntraday.sort((a, b) => {
     const fetchDelta = b.fetchedAtMillis - a.fetchedAtMillis;
     if (Math.abs(fetchDelta) > 120_000) return fetchDelta;
@@ -607,7 +747,6 @@ export function buildMarketSnapshot(input: MarketSnapshotInput): MarketSnapshotR
         Math.max(0, Number(((effectiveEndMs - actualStartMs) / HOUR_MS).toFixed(1)))
       );
 
-      // Strict mathematical consistency verification against anchorPrice (NEVER silently adjust!)
       const priceWithinRange =
         anchorPrice >= rawLow - EPSILON && anchorPrice <= rawHigh + EPSILON;
 
@@ -635,6 +774,7 @@ export function buildMarketSnapshot(input: MarketSnapshotInput): MarketSnapshotR
           fetchedAtMs: chosen.fetchedAtMillis,
           interval: chosen.interval,
           isFromCache: Boolean(chosen.fromCache),
+          isHistoricalCache: Boolean(chosen.isHistoricalCache),
           connectionStatus: isActiveConnectionForSymbol ? input.connectionState?.status : null,
           nowMs,
         });

@@ -23,6 +23,9 @@ import { PaperTradingTab } from '../components/strategyLab/PaperTradingTab';
 import { AnalyticsTab } from '../components/strategyLab/AnalyticsTab';
 import { ComparisonTab } from '../components/strategyLab/ComparisonTab';
 import { ModuleConclusionBar } from '../components/conclusions/ModuleConclusionBar';
+import { MarketDataStatusBadge } from '../components/common/MarketDataStatusBadge';
+import { deriveMarketApiStatus } from '../utils/safeData';
+import { formatZambiaCat } from '../utils/timezone';
 import { buildStrategyLabOverviewConclusion } from '../engine/conclusions/strategyLabConclusions';
 import type { StrategyLifecycleStatus } from '../engine/strategyLab/types';
 import type { TimeframeCode } from '../types/argon';
@@ -52,6 +55,7 @@ const STATUS_META: Record<
 
 export function StrategyLabScreen() {
   const seriesCache = useArgonStore((s) => s.seriesCache);
+  const connectionState = useArgonStore((s) => s.connectionState);
   const pushToast = useArgonStore((s) => s.pushToast);
 
   const {
@@ -194,6 +198,34 @@ export function StrategyLabScreen() {
                 <span className={`w-1.5 h-1.5 rounded-full ${statusMeta.dot}`} />
                 {statusMeta.label}
               </span>
+              {(() => {
+                const labApi = deriveMarketApiStatus(
+                  connectionState,
+                  seriesCache ?? {},
+                  activeStrategy.instrument,
+                  activeStrategy.primaryTimeframe
+                );
+                const labOpStatus =
+                  labApi.operationalLabel === 'LIVE DATA'
+                    ? 'LIVE_DATA'
+                    : labApi.operationalLabel === 'DELAYED DATA'
+                      ? 'DELAYED_DATA'
+                      : labApi.operationalLabel === 'STALE DATA'
+                        ? 'STALE_DATA'
+                        : labApi.operationalLabel === 'CONNECTION ERROR'
+                          ? 'CONNECTION_ERROR'
+                          : 'HISTORICAL_DATA';
+                return (
+                  <MarketDataStatusBadge
+                    operationalStatus={labOpStatus}
+                    operationalLabel={labApi.operationalLabel}
+                    retrievedAtCat={
+                      labApi.lastUpdatedEpochMs ? formatZambiaCat(labApi.lastUpdatedEpochMs, false) : null
+                    }
+                    compact
+                  />
+                );
+              })()}
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono tabular-nums text-[#94A3B8]">
               <span>{activeStrategy.instrument}</span>

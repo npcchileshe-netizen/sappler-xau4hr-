@@ -569,6 +569,26 @@ export function RiskDeskScreen() {
             </div>
           </div>
         )}
+
+        {verifiedCalc.isCalculable && verifiedCalc.riskLimitWarning && (
+          <div
+            className={`px-4 py-2.5 border-t text-xs flex items-start gap-2 ${
+              verifiedCalc.exceedsMaxDailyDrawdown
+                ? 'border-[#FF3366]/40 bg-[#FF3366]/12 text-[#FF3366]'
+                : 'border-[#FFD700]/40 bg-[#FFD700]/10 text-[#FFD700]'
+            }`}
+          >
+            <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+            <div>
+              <strong>
+                {verifiedCalc.exceedsMaxDailyDrawdown
+                  ? 'Daily Drawdown Cap Exceeded:'
+                  : 'Minimum Lot Over-Risk Guard:'}
+              </strong>{' '}
+              {verifiedCalc.riskLimitWarning}
+            </div>
+          </div>
+        )}
       </section>
 
       {/* =====================================================================
@@ -612,13 +632,13 @@ export function RiskDeskScreen() {
         </div>
 
         {/* 8 Required Level 1 Cards */}
-        <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
           {/* 1. Account Balance */}
-          <div className="bg-[#090D1A] border border-[#1E293B] rounded-xl p-3.5">
+          <div className="bg-[#090D1A] border border-[#1E293B] rounded-xl p-3.5 min-w-0">
             <div className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
               1. Account Balance
             </div>
-            <div className="text-lg font-mono font-extrabold text-[#F8FAFC] mt-0.5">
+            <div className="text-base sm:text-lg font-mono font-extrabold text-[#F8FAFC] mt-0.5 tabular-nums truncate">
               {formatUsd(riskSettings.accountBalance)}
             </div>
             <div className="text-[11px] text-[#94A3B8]">
