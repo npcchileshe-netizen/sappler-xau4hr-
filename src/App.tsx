@@ -15,6 +15,7 @@ import { NewsScreen } from './screens/NewsScreen';
 import { NotificationHistoryScreen } from './screens/NotificationHistoryScreen';
 import { RiskDeskScreen } from './screens/RiskDeskScreen';
 import { SettingsScreen } from './screens/SettingsScreen';
+import { BackupRecoveryScreen } from './screens/BackupRecoveryScreen';
 import { StrategyLabScreen } from './screens/StrategyLabScreen';
 import { useArgonStore } from './store/useArgonStore';
 
@@ -51,7 +52,8 @@ function ArgonTerminalApp() {
       } else if (
         activeScreen === 'ALERTS' ||
         activeScreen === 'HISTORY' ||
-        activeScreen === 'SETTINGS'
+        activeScreen === 'SETTINGS' ||
+        activeScreen === 'BACKUP_RECOVERY'
       ) {
         setActiveScreen('DASHBOARD');
       }
@@ -87,6 +89,8 @@ function ArgonTerminalApp() {
         return <NotificationHistoryScreen />;
       case 'NEWS':
         return <NewsScreen />;
+      case 'BACKUP_RECOVERY':
+        return <BackupRecoveryScreen />;
       case 'SETTINGS':
         return <SettingsScreen />;
       case 'DASHBOARD':

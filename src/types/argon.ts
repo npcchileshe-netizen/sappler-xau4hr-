@@ -117,7 +117,8 @@ export type AppScreen =
   | 'NEWS'
   | 'ALERTS'
   | 'HISTORY'
-  | 'SETTINGS';
+  | 'SETTINGS'
+  | 'BACKUP_RECOVERY';
 
 export type DataFeedStatus =
   | 'CONNECTING'
@@ -920,4 +921,15 @@ export interface ToastMessage {
   message: string;
   variant: 'info' | 'success' | 'warning' | 'error';
   createdAt: number;
+}
+
+export interface ChartPreferences {
+  chartMode: 'CANDLES' | 'LINE';
+  showSR: boolean;
+  showEma: boolean;
+  showVol: boolean;
+  showStructure: boolean;
+  showLiquidity: boolean;
+  emaFastPeriod: number;
+  emaSlowPeriod: number;
 }

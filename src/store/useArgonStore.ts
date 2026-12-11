@@ -100,7 +100,10 @@ import type {
   VerifiedInstrumentRecord,
   XauTechnicalAnalysisReport,
 } from '../types/argon';
-import { TIMEFRAME_SPECS } from '../types/argon';
+import { TIMEFRAME_SPECS, TIMEFRAME_LIST } from '../types/argon';
+import type { ChartPreferences } from '../types/argon';
+import { GENERAL_PREFERENCES_STORAGE_KEY } from '../engine/backup/types';
+import { DEFAULT_CHART_PREFERENCES } from '../engine/backup/registry';
 import type { AiMarketCommentaryResponse } from '../engine/intelligence/types';
 import {
   buildNarrativeInputVersionKey,
@@ -136,6 +139,138 @@ const SURVEILLANCE_SETUPS_KEY = 'sapphier_surveillance_setups_v1';
 const BROKER_SPECS_KEY = 'sapphier_broker_specs_v1';
 const IMMUTABLE_ALERT_SNAPSHOTS_KEY = 'sapphier_immutable_alert_snapshots_v1';
 const ACCURACY_WINDOW_KEY = 'sapphier_accuracy_window_v1';
+
+interface PersistedGeneralPreferences {
+  selectedSymbol: string;
+  selectedTimeframe: TimeframeCode;
+  sidebarCollapsed: boolean;
+  atrPeriod: 7 | 14 | 21;
+  atrDirection: PositionType;
+  selectedAtrMultiplier: number;
+  intelligenceEngineMode: IntelligenceEngineMode;
+  autoSrMonitorEnabled: boolean;
+  entryZoneServiceEnabled: boolean;
+  chartPreferences: ChartPreferences;
+}
+
+const VALID_TIMEFRAME_SET = new Set<string>(TIMEFRAME_LIST);
+
+function loadGeneralPreferences(): PersistedGeneralPreferences {
+  const defaults: PersistedGeneralPreferences = {
+    selectedSymbol: 'XAU/USD',
+    selectedTimeframe: 'D1',
+    sidebarCollapsed: false,
+    atrPeriod: 14,
+    atrDirection: 'BUY',
+    selectedAtrMultiplier: 1.5,
+    intelligenceEngineMode: 'SHADOW',
+    autoSrMonitorEnabled: true,
+    entryZoneServiceEnabled: true,
+    chartPreferences: { ...DEFAULT_CHART_PREFERENCES },
+  };
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return defaults;
+    const raw = window.localStorage.getItem(GENERAL_PREFERENCES_STORAGE_KEY);
+    if (!raw) return defaults;
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return defaults;
+    const obj = parsed as Record<string, unknown>;
+    const rawChart =
+      obj.chartPreferences && typeof obj.chartPreferences === 'object' && !Array.isArray(obj.chartPreferences)
+        ? (obj.chartPreferences as Record<string, unknown>)
+        : {};
+    const emaFast =
+      typeof rawChart.emaFastPeriod === 'number' && Number.isFinite(rawChart.emaFastPeriod)
+        ? Math.max(2, Math.min(200, Math.round(rawChart.emaFastPeriod)))
+        : DEFAULT_CHART_PREFERENCES.emaFastPeriod;
+    const emaSlow =
+      typeof rawChart.emaSlowPeriod === 'number' && Number.isFinite(rawChart.emaSlowPeriod)
+        ? Math.max(emaFast + 1, Math.min(400, Math.round(rawChart.emaSlowPeriod)))
+        : DEFAULT_CHART_PREFERENCES.emaSlowPeriod;
+
+    return {
+      selectedSymbol:
+        typeof obj.selectedSymbol === 'string' && obj.selectedSymbol.trim().length > 0
+          ? obj.selectedSymbol.trim().toUpperCase()
+          : defaults.selectedSymbol,
+      selectedTimeframe:
+        typeof obj.selectedTimeframe === 'string' && VALID_TIMEFRAME_SET.has(obj.selectedTimeframe)
+          ? (obj.selectedTimeframe as TimeframeCode)
+          : defaults.selectedTimeframe,
+      sidebarCollapsed:
+        typeof obj.sidebarCollapsed === 'boolean' ? obj.sidebarCollapsed : defaults.sidebarCollapsed,
+      atrPeriod:
+        obj.atrPeriod === 7 || obj.atrPeriod === 14 || obj.atrPeriod === 21
+          ? obj.atrPeriod
+          : defaults.atrPeriod,
+      atrDirection: obj.atrDirection === 'SELL' ? 'SELL' : 'BUY',
+      selectedAtrMultiplier:
+        typeof obj.selectedAtrMultiplier === 'number' &&
+        Number.isFinite(obj.selectedAtrMultiplier) &&
+        obj.selectedAtrMultiplier >= 0.5 &&
+        obj.selectedAtrMultiplier <= 5
+          ? obj.selectedAtrMultiplier
+          : defaults.selectedAtrMultiplier,
+      intelligenceEngineMode:
+        obj.intelligenceEngineMode === 'INTELLIGENCE' ||
+        obj.intelligenceEngineMode === 'LEGACY_ROLLBACK'
+          ? obj.intelligenceEngineMode
+          : 'SHADOW',
+      autoSrMonitorEnabled:
+        typeof obj.autoSrMonitorEnabled === 'boolean'
+          ? obj.autoSrMonitorEnabled
+          : defaults.autoSrMonitorEnabled,
+      entryZoneServiceEnabled:
+        typeof obj.entryZoneServiceEnabled === 'boolean'
+          ? obj.entryZoneServiceEnabled
+          : defaults.entryZoneServiceEnabled,
+      chartPreferences: {
+        chartMode: rawChart.chartMode === 'LINE' ? 'LINE' : 'CANDLES',
+        showSR:
+          typeof rawChart.showSR === 'boolean' ? rawChart.showSR : DEFAULT_CHART_PREFERENCES.showSR,
+        showEma:
+          typeof rawChart.showEma === 'boolean'
+            ? rawChart.showEma
+            : DEFAULT_CHART_PREFERENCES.showEma,
+        showVol:
+          typeof rawChart.showVol === 'boolean'
+            ? rawChart.showVol
+            : DEFAULT_CHART_PREFERENCES.showVol,
+        showStructure:
+          typeof rawChart.showStructure === 'boolean'
+            ? rawChart.showStructure
+            : DEFAULT_CHART_PREFERENCES.showStructure,
+        showLiquidity:
+          typeof rawChart.showLiquidity === 'boolean'
+            ? rawChart.showLiquidity
+            : DEFAULT_CHART_PREFERENCES.showLiquidity,
+        emaFastPeriod: emaFast,
+        emaSlowPeriod: emaSlow,
+      },
+    };
+  } catch {
+    return defaults;
+  }
+}
+
+function saveGeneralPreferencesPatch(patch: Partial<PersistedGeneralPreferences>): void {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return;
+    const current = loadGeneralPreferences();
+    const merged: PersistedGeneralPreferences = {
+      ...current,
+      ...patch,
+      chartPreferences: patch.chartPreferences
+        ? { ...current.chartPreferences, ...patch.chartPreferences }
+        : current.chartPreferences,
+    };
+    window.localStorage.setItem(GENERAL_PREFERENCES_STORAGE_KEY, JSON.stringify(merged));
+  } catch {
+    // Ignore localStorage quota or private mode failures cleanly
+  }
+}
+
+const initialGeneralPrefs = loadGeneralPreferences();
 
 function sanitizeDocId(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_\-]/g, '_').slice(0, 120);
@@ -348,6 +483,7 @@ interface ArgonState {
   atrPeriod: 7 | 14 | 21;
   atrDirection: PositionType;
   selectedAtrMultiplier: number;
+  chartPreferences: ChartPreferences;
 
   // Market Data
   instruments: Instrument[];
@@ -421,6 +557,7 @@ interface ArgonState {
   setAtrPeriod: (period: 7 | 14 | 21) => void;
   setAtrDirection: (dir: PositionType) => void;
   setSelectedAtrMultiplier: (mult: number) => void;
+  updateChartPreferences: (patch: Partial<ChartPreferences>) => void;
 
   fetchMarketSeries: (symbol: string, timeframe: TimeframeCode, force?: boolean) => Promise<void>;
   fetchRestPriceSnapshot: (symbol: string, priority?: 'CHART' | 'WATCHLIST') => Promise<void>;
@@ -533,12 +670,13 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
     : 'Production static bundle active.',
 
   activeScreen: 'DASHBOARD',
-  selectedSymbol: 'XAU/USD',
-  selectedTimeframe: 'D1',
-  sidebarCollapsed: false,
-  atrPeriod: 14,
-  atrDirection: 'BUY',
-  selectedAtrMultiplier: 1.5,
+  selectedSymbol: initialGeneralPrefs.selectedSymbol,
+  selectedTimeframe: initialGeneralPrefs.selectedTimeframe,
+  sidebarCollapsed: initialGeneralPrefs.sidebarCollapsed,
+  atrPeriod: initialGeneralPrefs.atrPeriod,
+  atrDirection: initialGeneralPrefs.atrDirection,
+  selectedAtrMultiplier: initialGeneralPrefs.selectedAtrMultiplier,
+  chartPreferences: initialGeneralPrefs.chartPreferences,
 
   instruments: initialHydratedInstruments,
   instrumentAvailability: {},
@@ -551,7 +689,7 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
 
   xauAnalysisReport: null,
   isAnalyzing: false,
-  intelligenceEngineMode: 'SHADOW',
+  intelligenceEngineMode: initialGeneralPrefs.intelligenceEngineMode,
 
   aiCommentaryCache: {},
   aiCommentaryLoading: false,
@@ -563,8 +701,8 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
   alerts: createSeedAlerts(),
   riskSettings: DEFAULT_RISK_SETTINGS,
 
-  autoSrMonitorEnabled: true,
-  entryZoneServiceEnabled: true,
+  autoSrMonitorEnabled: initialGeneralPrefs.autoSrMonitorEnabled,
+  entryZoneServiceEnabled: initialGeneralPrefs.entryZoneServiceEnabled,
   activeEntryZoneBanner: null,
   isBannerDismissed: false,
   entryZoneWarningHistory: [],
@@ -676,6 +814,7 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
 
   setSelectedSymbol: (symbol) => {
     set({ selectedSymbol: symbol });
+    saveGeneralPreferencesPatch({ selectedSymbol: symbol });
     const tf = get().selectedTimeframe;
     void get().fetchMarketSeries(symbol, tf, false);
     get().recomputeAnalysis();
@@ -683,15 +822,40 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
 
   setSelectedTimeframe: (tf) => {
     set({ selectedTimeframe: tf });
+    saveGeneralPreferencesPatch({ selectedTimeframe: tf });
     const symbol = get().selectedSymbol;
     void get().fetchMarketSeries(symbol, tf, false);
     get().recomputeAnalysis();
   },
 
-  toggleSidebar: () => set((s) => ({ sidebarCollapsed: !s.sidebarCollapsed })),
-  setAtrPeriod: (period) => set({ atrPeriod: period }),
-  setAtrDirection: (dir) => set({ atrDirection: dir }),
-  setSelectedAtrMultiplier: (mult) => set({ selectedAtrMultiplier: mult }),
+  toggleSidebar: () =>
+    set((s) => {
+      const next = !s.sidebarCollapsed;
+      saveGeneralPreferencesPatch({ sidebarCollapsed: next });
+      return { sidebarCollapsed: next };
+    }),
+  setAtrPeriod: (period) => {
+    saveGeneralPreferencesPatch({ atrPeriod: period });
+    set({ atrPeriod: period });
+  },
+  setAtrDirection: (dir) => {
+    saveGeneralPreferencesPatch({ atrDirection: dir });
+    set({ atrDirection: dir });
+  },
+  setSelectedAtrMultiplier: (mult) => {
+    saveGeneralPreferencesPatch({ selectedAtrMultiplier: mult });
+    set({ selectedAtrMultiplier: mult });
+  },
+  updateChartPreferences: (patch) => {
+    set((s) => {
+      const nextChartPreferences: ChartPreferences = {
+        ...s.chartPreferences,
+        ...patch,
+      };
+      saveGeneralPreferencesPatch({ chartPreferences: nextChartPreferences });
+      return { chartPreferences: nextChartPreferences };
+    });
+  },
 
   fetchInstrumentAvailability: async () => {
     try {
@@ -1489,6 +1653,7 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
   },
 
   setIntelligenceEngineMode: (mode) => {
+    saveGeneralPreferencesPatch({ intelligenceEngineMode: mode });
     set({ intelligenceEngineMode: mode });
     get().recomputeAnalysis();
     get().pushToast({
@@ -1969,8 +2134,14 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
 
   clearPendingRiskDeskTransfer: () => set({ pendingRiskDeskTransfer: null }),
 
-  setAutoSrMonitorEnabled: (enabled) => set({ autoSrMonitorEnabled: enabled }),
-  setEntryZoneServiceEnabled: (enabled) => set({ entryZoneServiceEnabled: enabled }),
+  setAutoSrMonitorEnabled: (enabled) => {
+    saveGeneralPreferencesPatch({ autoSrMonitorEnabled: enabled });
+    set({ autoSrMonitorEnabled: enabled });
+  },
+  setEntryZoneServiceEnabled: (enabled) => {
+    saveGeneralPreferencesPatch({ entryZoneServiceEnabled: enabled });
+    set({ entryZoneServiceEnabled: enabled });
+  },
   dismissEntryZoneBanner: () => set({ isBannerDismissed: true }),
   clearEntryZoneLog: () => set({ entryZoneWarningHistory: [], activeEntryZoneBanner: null }),
 

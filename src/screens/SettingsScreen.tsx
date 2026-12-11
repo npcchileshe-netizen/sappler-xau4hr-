@@ -6,6 +6,7 @@ import {
   Calculator,
   HardDrive,
   History,
+  Archive,
   RotateCcw,
   Settings,
   ShieldCheck,
@@ -318,6 +319,15 @@ export function SettingsScreen() {
               <History className="w-3.5 h-3.5 text-[#FFD700]" />
               <span>Alert History</span>
               <ArrowRight className="w-3 h-3 text-[#64748B]" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveScreen('BACKUP_RECOVERY')}
+              className="px-3 py-1.5 rounded-lg bg-[#5E72E4]/15 hover:bg-[#5E72E4]/25 border border-[#5E72E4]/40 text-xs font-bold text-[#11CDEF] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <Archive className="w-3.5 h-3.5 text-[#11CDEF]" />
+              <span>BACKUP &amp; RECOVERY</span>
+              <ArrowRight className="w-3 h-3 text-[#11CDEF]" />
             </button>
           </div>
         </div>

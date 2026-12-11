@@ -255,10 +255,14 @@ export function sanitizeSurveillanceSetupsArray(raw: unknown): MonitoredSurveill
       isPlainObject(item) &&
       typeof item.id === 'string' &&
       typeof item.symbol === 'string' &&
-      typeof item.zoneMin === 'number' &&
-      typeof item.zoneMax === 'number' &&
-      Number.isFinite(item.zoneMin) &&
-      Number.isFinite(item.zoneMax)
+      ((typeof item.entryZoneMin === 'number' &&
+        Number.isFinite(item.entryZoneMin) &&
+        typeof item.entryZoneMax === 'number' &&
+        Number.isFinite(item.entryZoneMax)) ||
+        (typeof item.zoneMin === 'number' &&
+          Number.isFinite(item.zoneMin) &&
+          typeof item.zoneMax === 'number' &&
+          Number.isFinite(item.zoneMax)))
   );
 }
 
@@ -267,7 +271,7 @@ export function sanitizeAlertSnapshotsArray(raw: unknown): ImmutableAlertSnapsho
   return raw.filter(
     (item): item is ImmutableAlertSnapshotRecord =>
       isPlainObject(item) &&
-      typeof item.snapshotId === 'string' &&
+      (typeof item.id === 'string' || typeof item.snapshotId === 'string') &&
       typeof item.alertId === 'string' &&
       typeof item.symbol === 'string' &&
       typeof item.triggeredAt === 'number' &&

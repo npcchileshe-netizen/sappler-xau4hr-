@@ -42,12 +42,33 @@ export function InteractiveChartCard({ variant = 'dashboard' }: InteractiveChart
   const addManualSRLevel = useArgonStore((s) => s.addManualSRLevel);
   const removeManualSRLevel = useArgonStore((s) => s.removeManualSRLevel);
 
-  const [chartMode, setChartMode] = useState<'CANDLES' | 'LINE'>('CANDLES');
-  const [showSR, setShowSR] = useState(true);
-  const [showEma, setShowEma] = useState(true);
-  const [showVol, setShowVol] = useState(true);
-  const [showStructure, setShowStructure] = useState(false);
-  const [showLiquidity, setShowLiquidity] = useState(false);
+  const chartPreferences = useArgonStore((s) => s.chartPreferences);
+  const updateChartPreferences = useArgonStore((s) => s.updateChartPreferences);
+  const {
+    chartMode,
+    showSR,
+    showEma,
+    showVol,
+    showStructure,
+    showLiquidity,
+    emaFastPeriod,
+    emaSlowPeriod,
+  } = chartPreferences;
+  const setChartMode = (mode: 'CANDLES' | 'LINE') => updateChartPreferences({ chartMode: mode });
+  const setShowSR = (updater: boolean | ((prev: boolean) => boolean)) =>
+    updateChartPreferences({ showSR: typeof updater === 'function' ? updater(showSR) : updater });
+  const setShowEma = (updater: boolean | ((prev: boolean) => boolean)) =>
+    updateChartPreferences({ showEma: typeof updater === 'function' ? updater(showEma) : updater });
+  const setShowVol = (updater: boolean | ((prev: boolean) => boolean)) =>
+    updateChartPreferences({ showVol: typeof updater === 'function' ? updater(showVol) : updater });
+  const setShowStructure = (updater: boolean | ((prev: boolean) => boolean)) =>
+    updateChartPreferences({
+      showStructure: typeof updater === 'function' ? updater(showStructure) : updater,
+    });
+  const setShowLiquidity = (updater: boolean | ((prev: boolean) => boolean)) =>
+    updateChartPreferences({
+      showLiquidity: typeof updater === 'function' ? updater(showLiquidity) : updater,
+    });
   const [showManualDrawer, setShowManualDrawer] = useState(false);
   const [manualPriceInput, setManualPriceInput] = useState('');
   const [manualTypeInput, setManualTypeInput] = useState<SRZoneType>('SUPPORT');
@@ -133,8 +154,8 @@ export function InteractiveChartCard({ variant = 'dashboard' }: InteractiveChart
 
   const { ema20, ema50, atr14, srLevels } = useMemo(() => {
     const closes = candles.map((c) => c.close);
-    const e20 = calculateEMA(closes, 20);
-    const e50 = calculateEMA(closes, 50);
+    const e20 = calculateEMA(closes, emaFastPeriod);
+    const e50 = calculateEMA(closes, emaSlowPeriod);
     const atr = calculateRollingAtr(candles, 14).currentAtr;
     // Compute S&R strictly from actual retrieved candles for this symbol & timeframe (never stale hardcoded levels)
     const dynSR = candles.length >= 10 ? detectSupportResistance(candles, instrument) : [];
@@ -144,7 +165,7 @@ export function InteractiveChartCard({ variant = 'dashboard' }: InteractiveChart
       atr14: atr,
       srLevels: dynSR,
     };
-  }, [candles, instrument]);
+  }, [candles, instrument, emaFastPeriod, emaSlowPeriod]);
 
   const chartConclusion = useMemo(() => {
     const lastClose = candles.length > 0 ? candles[candles.length - 1].close : null;

@@ -14,6 +14,7 @@ import {
   X,
   PanelLeftClose,
   PanelLeftOpen,
+  Archive,
   HardDrive,
   AlertTriangle,
   CheckCircle2,
@@ -402,6 +403,17 @@ export function ArgonTerminalShell({ children }: { children: React.ReactNode }) 
                   type="button"
                   onClick={() => {
                     setAccountMenuOpen(false);
+                    setActiveScreen('BACKUP_RECOVERY');
+                  }}
+                  className="w-full py-2 px-3 rounded-lg bg-[#0F172A] hover:bg-[#5E72E4]/20 border border-[#5E72E4]/35 hover:text-[#11CDEF] text-xs font-bold text-[#F8FAFC] flex items-center justify-center gap-2 transition-colors cursor-pointer"
+                >
+                  <Archive className="w-3.5 h-3.5 text-[#11CDEF]" />
+                  <span>BACKUP &amp; RECOVERY</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setAccountMenuOpen(false);
                     setActiveScreen('SETTINGS');
                   }}
                   className="w-full py-2 px-3 rounded-lg bg-[#1E293B] hover:bg-[#5E72E4]/20 hover:text-[#11CDEF] text-xs font-bold text-[#F8FAFC] flex items-center justify-center gap-2 transition-colors cursor-pointer"
@@ -621,6 +633,19 @@ export function ArgonTerminalShell({ children }: { children: React.ReactNode }) 
                 {!sidebarCollapsed && triggeredHistoryCount > 0 && (
                   <span className="font-mono text-[10px] text-[#FFD700] font-bold">{triggeredHistoryCount}</span>
                 )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveScreen('BACKUP_RECOVERY')}
+                title="Backup & Recovery Centre"
+                className={`w-full min-h-[44px] px-3 py-2.5 rounded-xl flex items-center gap-3 text-xs font-bold transition-colors cursor-pointer ${
+                  activeScreen === 'BACKUP_RECOVERY'
+                    ? 'bg-[#5E72E4]/15 text-[#F8FAFC] border border-[#5E72E4]/40'
+                    : 'text-[#94A3B8] hover:text-[#F8FAFC] hover:bg-[#1E293B]/70 border border-transparent'
+                } ${sidebarCollapsed ? 'justify-center px-0' : ''}`}
+              >
+                <Archive className={`w-4 h-4 shrink-0 ${activeScreen === 'BACKUP_RECOVERY' ? 'text-[#11CDEF]' : ''}`} />
+                {!sidebarCollapsed && <span className="truncate flex-1 text-left">Backup &amp; Recovery</span>}
               </button>
               <button
                 type="button"
