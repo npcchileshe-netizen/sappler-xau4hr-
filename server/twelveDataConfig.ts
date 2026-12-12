@@ -30,10 +30,10 @@ export const TWELVE_DATA_WS_URL_REDACTED =
 export const TWELVE_DATA_WEBSOCKET_SUSPENDED = process.env.ENABLE_TWELVE_DATA_WS !== 'true';
 
 export const TWELVE_DATA_MISSING_KEY_MESSAGE =
-  'TWELVE_DATA_API_KEY is missing. Copy your raw API key directly from the Twelve Data dashboard and configure it in Render Environment Variables (or local .env) using the exact name TWELVE_DATA_API_KEY, then redeploy or restart the backend.';
+  'TWELVE_DATA_API_KEY is missing. Copy your raw API key directly from the Twelve Data dashboard and configure it in your deployment environment variables (e.g. Railway Variables or local .env) using the exact name TWELVE_DATA_API_KEY, then redeploy or restart the backend.';
 
 export const TWELVE_DATA_REPLACE_KEY_INSTRUCTIONS =
-  'Open your Twelve Data dashboard, copy the raw API key string only (no URLs, headers, quotes, or extra notes), update TWELVE_DATA_API_KEY in Render Environment Variables (or local .env), and redeploy/re-verify.';
+  'Open your Twelve Data dashboard, copy the raw API key string only (no URLs, headers, quotes, or extra notes), update TWELVE_DATA_API_KEY in your deployment environment variables (Railway Variables or local .env), and redeploy/re-verify.';
 
 export interface TwelveDataKeyFormatChecks {
   present: boolean;

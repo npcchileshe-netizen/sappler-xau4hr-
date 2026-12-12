@@ -153,7 +153,7 @@ async function startServer() {
   app.use(enforceRenderHttps);
   app.use(createSecurityHeadersMiddleware());
 
-  // Unauthenticated lightweight liveness endpoint (Render healthCheckPath)
+  // Unauthenticated lightweight liveness endpoint (Railway / Render healthcheck)
   app.get('/healthz', (_req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.status(200).json({

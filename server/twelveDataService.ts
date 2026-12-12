@@ -2211,7 +2211,7 @@ export async function runTwelveDataWebSocketDiagnostic(): Promise<TwelveDataWebS
         allCapturedMessages: [],
         rootCauseDiagnosis: TWELVE_DATA_MISSING_KEY_MESSAGE,
         planRestrictionAnalysis:
-          'Cannot evaluate plan restrictions without TWELVE_DATA_API_KEY configured in Render Environment Variables (or local .env).',
+          'Cannot evaluate plan restrictions without TWELVE_DATA_API_KEY configured in your deployment environment variables (Railway Variables or local .env).',
         testedAtUtc: new Date().toISOString(),
         durationMs: Date.now() - startMs,
       };

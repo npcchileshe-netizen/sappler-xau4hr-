@@ -1,11 +1,11 @@
 /**
- * Central Render Deployment Security Middleware (`server/securityMiddleware.ts`)
+ * Central Deployment Security Middleware (`server/securityMiddleware.ts`)
  *
  * Implements:
  * - Fail-closed owner-only HTTP Basic authentication (`OWNER_ACCESS_USER` / `OWNER_ACCESS_PASSWORD`)
  * - Constant-time credential verification via SHA-256 digests + `crypto.timingSafeEqual`
  * - Compatible Helmet HTTP security headers & CSP
- * - Render reverse-proxy-safe brute-force protection & `/api/*` rate limiting
+ * - Reverse-proxy-safe HTTPS enforcement, brute-force protection, & `/api/*` rate limiting
  * - Strict zero-secret logging & response hygiene
  */
 
@@ -265,7 +265,7 @@ export const requireOwnerAccess: RequestHandler = (
       res.status(503).json({
         ok: false,
         error:
-          'Owner authentication is not configured. Set OWNER_ACCESS_USER and OWNER_ACCESS_PASSWORD in Render Environment Variables.',
+          'Owner authentication is not configured. Set OWNER_ACCESS_USER and OWNER_ACCESS_PASSWORD in your deployment environment variables (Railway Variables / .env).',
       });
       return;
     }
@@ -273,7 +273,7 @@ export const requireOwnerAccess: RequestHandler = (
       .status(503)
       .type('text/plain')
       .send(
-        'Service Locked: OWNER_ACCESS_USER and OWNER_ACCESS_PASSWORD must be configured in Render Environment Variables.'
+        'Service Locked: OWNER_ACCESS_USER and OWNER_ACCESS_PASSWORD must be configured in your deployment environment variables (Railway Variables / .env).'
       );
     return;
   }
