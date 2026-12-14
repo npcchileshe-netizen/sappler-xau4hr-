@@ -293,7 +293,7 @@ export function sanitizeAlertSnapshotsArray(raw: unknown): ImmutableAlertSnapsho
 
 export function sanitizeRiskSettings(raw: unknown, fallback: RiskSettings): RiskSettings {
   if (!isPlainObject(raw)) return fallback;
-  return {
+  const out: RiskSettings = {
     id: 'default_risk_settings',
     accountBalance:
       typeof raw.accountBalance === 'number' && Number.isFinite(raw.accountBalance) && raw.accountBalance > 0
@@ -314,6 +314,55 @@ export function sanitizeRiskSettings(raw: unknown, fallback: RiskSettings): Risk
         ? raw.maxDailyDrawdownPercent
         : fallback.maxDailyDrawdownPercent,
   };
+  if (typeof raw.accountEquity === 'number' && Number.isFinite(raw.accountEquity) && raw.accountEquity > 0) {
+    out.accountEquity = raw.accountEquity;
+  }
+  if (typeof raw.accountCurrency === 'string' && raw.accountCurrency.trim()) {
+    out.accountCurrency = raw.accountCurrency.trim().toUpperCase().slice(0, 6);
+  }
+  if (
+    typeof raw.externalOpenPositionsCount === 'number' &&
+    Number.isFinite(raw.externalOpenPositionsCount) &&
+    raw.externalOpenPositionsCount >= 0
+  ) {
+    out.externalOpenPositionsCount = Math.floor(raw.externalOpenPositionsCount);
+  }
+  if (
+    typeof raw.externalOpenTotalLots === 'number' &&
+    Number.isFinite(raw.externalOpenTotalLots) &&
+    raw.externalOpenTotalLots >= 0
+  ) {
+    out.externalOpenTotalLots = raw.externalOpenTotalLots;
+  }
+  if (
+    typeof raw.externalOpenRiskUsd === 'number' &&
+    Number.isFinite(raw.externalOpenRiskUsd) &&
+    raw.externalOpenRiskUsd >= 0
+  ) {
+    out.externalOpenRiskUsd = raw.externalOpenRiskUsd;
+  }
+  if (
+    raw.externalBrokerPrice === null ||
+    (typeof raw.externalBrokerPrice === 'number' &&
+      Number.isFinite(raw.externalBrokerPrice) &&
+      raw.externalBrokerPrice > 0)
+  ) {
+    out.externalBrokerPrice = raw.externalBrokerPrice;
+  }
+  if (typeof raw.externalBrokerLabel === 'string' && raw.externalBrokerLabel.trim()) {
+    out.externalBrokerLabel = raw.externalBrokerLabel.trim().slice(0, 48);
+  }
+  if (
+    typeof raw.brokerDiscrepancyThreshold === 'number' &&
+    Number.isFinite(raw.brokerDiscrepancyThreshold) &&
+    raw.brokerDiscrepancyThreshold > 0
+  ) {
+    out.brokerDiscrepancyThreshold = raw.brokerDiscrepancyThreshold;
+  }
+  if (typeof raw.riskProfileVerifiedByUser === 'boolean') {
+    out.riskProfileVerifiedByUser = raw.riskProfileVerifiedByUser;
+  }
+  return out;
 }
 
 export type OperationalFeedLabel =

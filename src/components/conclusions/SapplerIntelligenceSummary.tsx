@@ -223,10 +223,14 @@ export function SapplerIntelligenceSummary({ variant }: SapplerIntelligenceSumma
               ))}
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 pt-2 border-t border-[#1E293B] text-xs">
+            <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5 pt-2 border-t border-[#1E293B] text-xs">
               <div>
                 <span className="text-[11px] font-bold text-[#00E676] block">Key positive</span>
                 <span className="text-[#CBD5E1]">{summary.keyPositive}</span>
+              </div>
+              <div>
+                <span className="text-[11px] font-bold text-[#FB923C] block">Main contradiction</span>
+                <span className="text-[#FDE68A]">{summary.mainContradiction}</span>
               </div>
               <div>
                 <span className="text-[11px] font-bold text-[#FF3366] block">Key risk</span>
@@ -315,12 +319,16 @@ export function SapplerIntelligenceSummary({ variant }: SapplerIntelligenceSumma
           ))}
         </div>
 
-        {/* Positive / Risk / Recommended Next Action Strip + Expandable Integrity Details */}
+        {/* Positive / Contradiction / Risk / Recommended Next Action Strip + Expandable Integrity Details */}
         <div className="pt-3 border-t border-[#1E293B] space-y-3">
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-3 text-xs">
             <div className="space-y-0.5">
               <div className="text-[11px] font-bold text-[#00E676]">Most important positive</div>
               <p className="text-[#CBD5E1] leading-relaxed">{summary.keyPositive}</p>
+            </div>
+            <div className="space-y-0.5">
+              <div className="text-[11px] font-bold text-[#FB923C]">Main contradiction</div>
+              <p className="text-[#FDE68A] leading-relaxed">{summary.mainContradiction}</p>
             </div>
             <div className="space-y-0.5">
               <div className="text-[11px] font-bold text-[#FF3366]">Most important risk</div>

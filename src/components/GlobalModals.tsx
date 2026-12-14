@@ -3,10 +3,12 @@ import { X, BellPlus, FileSpreadsheet, Copy, Share2, Download, CheckCircle2, Ale
 import { useArgonStore } from '../store/useArgonStore';
 import {
   buildTradeHistoryCsv,
-  calculatePositionSize,
+  calculateOpenTradesExposure,
+  calculateVerifiedPositionSize,
   formatRawPrice,
   formatUsd,
   generateCsvFilename,
+  getDefaultBrokerSpec,
   getContractMultiplier,
   getConditionLabel,
   type CsvExportScope,
@@ -230,6 +232,8 @@ export function PlaceTradeDialog() {
     closePlaceTradeModal,
     instruments,
     riskSettings,
+    brokerSpecsBySymbol,
+    trades,
     placePaperTrade,
   } = useArgonStore();
 
@@ -239,6 +243,19 @@ export function PlaceTradeDialog() {
   const [stopLoss, setStopLoss] = useState('');
   const [takeProfit, setTakeProfit] = useState('');
   const [error, setError] = useState<string | null>(null);
+
+  const openExposure = useMemo(
+    () =>
+      calculateOpenTradesExposure({
+        openTrades: Array.isArray(trades) ? trades : [],
+        externalOpenCount: riskSettings.externalOpenPositionsCount,
+        externalOpenLots: riskSettings.externalOpenTotalLots,
+        externalOpenRiskUsd: riskSettings.externalOpenRiskUsd,
+        getSpec: (sym) =>
+          brokerSpecsBySymbol[sym.toUpperCase()] ?? getDefaultBrokerSpec(sym, 'METALS'),
+      }),
+    [trades, riskSettings, brokerSpecsBySymbol]
+  );
 
   useEffect(() => {
     if (placeTradeModal.open) {
@@ -256,18 +273,25 @@ export function PlaceTradeDialog() {
         (dir === 'BUY'
           ? inst.currentPrice + 2 * defaultDist
           : Math.max(0.0001, inst.currentPrice - 2 * defaultDist));
+      const spec =
+        brokerSpecsBySymbol[inst.symbol.toUpperCase()] ??
+        getDefaultBrokerSpec(inst.symbol, inst.category);
 
-      const syncedSizing = calculatePositionSize({
+      const syncedSizing = calculateVerifiedPositionSize({
         accountBalance: riskSettings.accountBalance,
+        accountEquity: riskSettings.accountEquity,
         riskPercent: riskSettings.riskPercent,
         leverage: riskSettings.leverage,
         maxDailyDrawdownPercent: riskSettings.maxDailyDrawdownPercent,
         entryPrice: inst.currentPrice,
         stopLoss: computedSl,
-        takeProfit: computedTp,
-        type: dir,
-        category: inst.category,
+        tp1: computedTp,
+        direction: dir,
         decimalPlaces: inst.decimalPlaces,
+        brokerSpec: spec,
+        existingOpenPositionsCount: openExposure.totalOpenCount,
+        existingOpenTotalLots: openExposure.totalOpenLots,
+        existingOpenRiskUsd: openExposure.totalOpenRiskUsd,
       });
 
       setSymbol(inst.symbol);
@@ -275,36 +299,43 @@ export function PlaceTradeDialog() {
       setLotSize(
         placeTradeModal.prefill?.lotSize !== undefined
           ? String(placeTradeModal.prefill.lotSize.toFixed(2))
-          : syncedSizing.lotSize.toFixed(2)
+          : syncedSizing.roundedLotSize.toFixed(2)
       );
       setStopLoss(formatRawPrice(computedSl, inst.decimalPlaces));
       setTakeProfit(formatRawPrice(computedTp, inst.decimalPlaces));
       setError(null);
     }
-  }, [placeTradeModal, instruments, riskSettings]);
+  }, [placeTradeModal, instruments, riskSettings, brokerSpecsBySymbol, openExposure]);
 
   const inst = instruments.find((i) => i.symbol === symbol) ?? instruments[0];
+  const brokerSpec =
+    brokerSpecsBySymbol[inst.symbol.toUpperCase()] ??
+    getDefaultBrokerSpec(inst.symbol, inst.category);
   const entry = inst.currentPrice;
   const slNum = Number(stopLoss) || 0;
   const tpNum = Number(takeProfit) || 0;
   const lotsNum = Number(lotSize) || 0;
 
-  // Compute recommended lot size for current SL & TP using exact Risk Desk logic
+  // Compute recommended lot size for current SL & TP using shared Verified Broker-Aware Sizing Engine
   const unifiedCalc = useMemo(
     () =>
-      calculatePositionSize({
+      calculateVerifiedPositionSize({
         accountBalance: riskSettings.accountBalance,
+        accountEquity: riskSettings.accountEquity,
         riskPercent: riskSettings.riskPercent,
         leverage: riskSettings.leverage,
         maxDailyDrawdownPercent: riskSettings.maxDailyDrawdownPercent,
         entryPrice: entry,
-        stopLoss: slNum > 0 ? slNum : entry * 0.995,
-        takeProfit: tpNum > 0 ? tpNum : entry * 1.01,
-        type,
-        category: inst.category,
+        stopLoss: slNum > 0 ? slNum : Math.max(0.0001, entry * 0.995),
+        tp1: tpNum > 0 ? tpNum : entry * 1.01,
+        direction: type,
         decimalPlaces: inst.decimalPlaces,
+        brokerSpec,
+        existingOpenPositionsCount: openExposure.totalOpenCount,
+        existingOpenTotalLots: openExposure.totalOpenLots,
+        existingOpenRiskUsd: openExposure.totalOpenRiskUsd,
       }),
-    [riskSettings, entry, slNum, tpNum, type, inst]
+    [riskSettings, entry, slNum, tpNum, type, inst, brokerSpec, openExposure]
   );
 
   if (!placeTradeModal.open) return null;
@@ -312,9 +343,13 @@ export function PlaceTradeDialog() {
   const slDist = Math.abs(entry - slNum);
   const tpDist = Math.abs(tpNum - entry);
   const rr = slDist > 1e-6 && slNum > 0 && tpNum > 0 ? tpDist / slDist : 0;
-  const estRiskUsd = slNum > 0 ? slDist * lotsNum * getContractMultiplier(inst.category) : 0;
-  const estRiskPct =
-    riskSettings.accountBalance > 0 ? (estRiskUsd / riskSettings.accountBalance) * 100 : 0;
+  const pointVal =
+    brokerSpec.tickSize && brokerSpec.tickSize > 0 && brokerSpec.tickValue
+      ? (brokerSpec.tickValue / brokerSpec.tickSize) * (brokerSpec.conversionRate ?? 1)
+      : getContractMultiplier(inst.category);
+  const estRiskUsd = slNum > 0 ? slDist * lotsNum * pointVal : 0;
+  const capBase = unifiedCalc.effectiveAccountCapital || riskSettings.accountBalance;
+  const estRiskPct = capBase > 0 ? (estRiskUsd / capBase) * 100 : 0;
 
   const slInverted =
     slNum > 0 && ((type === 'BUY' && slNum >= entry) || (type === 'SELL' && slNum <= entry));
@@ -384,22 +419,29 @@ export function PlaceTradeDialog() {
                   type === 'BUY'
                     ? next.currentPrice + 2 * d
                     : Math.max(0.0001, next.currentPrice - 2 * d);
-                const nextSizing = calculatePositionSize({
+                const nextSpec =
+                  brokerSpecsBySymbol[next.symbol.toUpperCase()] ??
+                  getDefaultBrokerSpec(next.symbol, next.category);
+                const nextSizing = calculateVerifiedPositionSize({
                   accountBalance: riskSettings.accountBalance,
+                  accountEquity: riskSettings.accountEquity,
                   riskPercent: riskSettings.riskPercent,
                   leverage: riskSettings.leverage,
                   maxDailyDrawdownPercent: riskSettings.maxDailyDrawdownPercent,
                   entryPrice: next.currentPrice,
                   stopLoss: nextSl,
-                  takeProfit: nextTp,
-                  type,
-                  category: next.category,
+                  tp1: nextTp,
+                  direction: type,
                   decimalPlaces: next.decimalPlaces,
+                  brokerSpec: nextSpec,
+                  existingOpenPositionsCount: openExposure.totalOpenCount,
+                  existingOpenTotalLots: openExposure.totalOpenLots,
+                  existingOpenRiskUsd: openExposure.totalOpenRiskUsd,
                 });
                 setSymbol(next.symbol);
                 setStopLoss(formatRawPrice(nextSl, next.decimalPlaces));
                 setTakeProfit(formatRawPrice(nextTp, next.decimalPlaces));
-                setLotSize(nextSizing.lotSize.toFixed(2));
+                setLotSize(nextSizing.roundedLotSize.toFixed(2));
               }}
               className="w-full h-11 px-3 rounded-xl bg-[#1E293B] border border-[#283548] text-xs font-mono font-bold text-[#F8FAFC] focus:outline-none focus:border-[#5E72E4]"
             >
@@ -455,10 +497,10 @@ export function PlaceTradeDialog() {
               </label>
               <button
                 type="button"
-                onClick={() => setLotSize(unifiedCalc.lotSize.toFixed(2))}
+                onClick={() => setLotSize(unifiedCalc.roundedLotSize.toFixed(2))}
                 className="text-[11px] font-mono font-bold text-[#00E676] hover:underline cursor-pointer"
               >
-                Use Rec. {unifiedCalc.lotSize.toFixed(2)} Lots ({riskSettings.riskPercent}% Risk)
+                Use Rec. {unifiedCalc.roundedLotSize.toFixed(2)} Lots ({riskSettings.riskPercent}% Risk)
               </button>
             </div>
             <input
@@ -527,10 +569,10 @@ export function PlaceTradeDialog() {
             </div>
             <div>
               <span className="text-[10px] font-bold uppercase text-[#64748B] block">
-                Policy Target
+                Combined Open Risk
               </span>
-              <span className="font-mono font-extrabold text-[#00E676]">
-                {riskSettings.riskPercent.toFixed(2)}% (Max 2.0%)
+              <span className={`font-mono font-extrabold ${unifiedCalc.exceedsCombinedExposureCap ? 'text-[#FF3366]' : 'text-[#00E676]'}`}>
+                {(estRiskPct + (capBase > 0 ? (openExposure.totalOpenRiskUsd / capBase) * 100 : 0)).toFixed(2)}% ({openExposure.totalOpenCount} open)
               </span>
             </div>
             <div className="text-right">
@@ -541,6 +583,25 @@ export function PlaceTradeDialog() {
                 {rr > 0 ? `1 : ${rr.toFixed(2)}` : '—'}
               </span>
             </div>
+          </div>
+
+          {(!brokerSpec.verifiedByUser || (riskSettings.accountBalance === 50000 && !riskSettings.riskProfileVerifiedByUser) || unifiedCalc.riskLimitWarning) && (
+            <div className="flex items-start gap-2 text-[11px] text-[#FDE68A] bg-[#FFD700]/10 border border-[#FFD700]/30 rounded-lg px-3 py-2">
+              <AlertTriangle className="w-4 h-4 text-[#FFD700] shrink-0 mt-0.5" />
+              <div className="space-y-0.5">
+                {unifiedCalc.riskLimitWarning && <div>{unifiedCalc.riskLimitWarning}</div>}
+                {!brokerSpec.verifiedByUser && (
+                  <div>Unverified broker spec ({brokerSpec.contractSize} contract, {brokerSpec.lotStep} step). Confirm on Risk Desk before live sizing.</div>
+                )}
+                {riskSettings.accountBalance === 50000 && !riskSettings.riskProfileVerifiedByUser && (
+                  <div>Using unconfirmed $50,000 seed balance — update your live equity on Risk Desk.</div>
+                )}
+              </div>
+            </div>
+          )}
+
+          <div className="text-[10px] font-mono text-[#94A3B8] px-1">
+            Simulation Desk only: SAPPLER paper orders &amp; SL/TP NEVER connect to or protect external MT5 positions.
           </div>
 
           {(slInverted || tpInverted) && (

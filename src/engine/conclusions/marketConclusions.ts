@@ -63,19 +63,35 @@ export function buildDashboardOverviewConclusion(
     keyPositive:
       state.confluence.supportingChecks[0]?.detail ??
       `Market regime is clearly classified as ${state.marketRegime.replace(/_/g, ' ')}.`,
+    contradiction:
+      state.disagreements[0]?.explanation ??
+      (state.marketRegime === 'RANGING' || state.marketRegime === 'TRANSITIONAL'
+        ? `Structure is ${state.marketRegime.toLowerCase().replace(/_/g, ' ')} without clean directional expansion.`
+        : !state.newsRisk.hasStructuredCalendar
+          ? 'Structured economic calendar is unverified (RSS headlines only).'
+          : 'No material contradiction detected across active modules.'),
     keyRisk: state.disagreements[0]?.explanation ?? state.mainRisk,
     nextAction:
       state.decision === 'WAIT'
         ? state.nextMoveToWatch
         : `Review stop loss ($${fmt(state.activeScenario?.stopLoss, dp)}) and target ($${fmt(state.activeScenario?.tp1, dp)}) in Risk Desk before placing a manual order.`,
+    finalDecision: state.decision,
     confidence: !state.isDataReliable
       ? 'INSUFFICIENT_DATA'
       : state.priceStatus === 'STALE'
         ? 'LOW'
-        : state.confluence.tier === 'STRONG'
+        : state.decision !== 'WAIT' &&
+            state.confluence.tier === 'STRONG' &&
+            state.marketRegime !== 'RANGING' &&
+            state.marketRegime !== 'TRANSITIONAL' &&
+            state.newsRisk.hasStructuredCalendar &&
+            state.priceStatus === 'FRESH'
           ? 'HIGH'
           : 'MODERATE',
-    confidenceReason: `${state.dataStatusLabel} · ${state.freshnessLabel} · ${state.confluence.passedCount}/${state.confluence.totalChecks} confluence checks.`,
+    confidenceReason:
+      state.decision === 'WAIT'
+        ? `${state.dataStatusLabel} · Locked to WAIT (${state.confluence.passedCount}/${state.confluence.totalChecks} checks); confidence capped below HIGH.`
+        : `${state.dataStatusLabel} · ${state.freshnessLabel} · ${state.confluence.passedCount}/${state.confluence.totalChecks} confluence checks.`,
     dataStatusNote:
       !state.isDataReliable || state.priceStatus === 'STALE'
         ? `${state.freshnessLabel}: refresh verified candles before trading.`
@@ -129,6 +145,13 @@ export function buildDashboardKeyLevelsConclusion(
     keyPositive: hasSup || hasRes
       ? `${state.keyLevels.sourceTimeframe} levels are backed by verified swing pivots plus ${state.keyLevels.manualLevelCount} manual level(s).`
       : 'No fake or synthetic price levels were invented outside verified candles.',
+    contradiction: state.keyLevels.isOverheadDiscovery
+      ? 'No historical ceiling resistance exists above spot inside the loaded lookback window.'
+      : closeToSup && state.directionalBias === 'BEARISH'
+        ? 'Nearby lower support sits directly below spot and may obstruct short follow-through.'
+        : closeToRes && state.directionalBias === 'BULLISH'
+          ? 'Nearby overhead resistance sits directly above spot and may obstruct long follow-through.'
+          : 'Horizontal levels alone do not generate a trade without higher-timeframe bias and closed-candle trigger.',
     keyRisk: state.keyLevels.isOverheadDiscovery
       ? 'With no historical resistance overhead, chasing rallies risks buying right before a sharp pullback.'
       : 'Sudden spikes around key levels can trigger false breakouts before candle close.',
@@ -137,6 +160,7 @@ export function buildDashboardKeyLevelsConclusion(
       : closeToRes
         ? `Set an alert at $${fmt(res.price, dp)} and watch for bearish rejection or a confirmed close above.`
         : 'Arm alerts on the nearest support and resistance levels instead of entering mid-range.',
+    finalDecision: state.decision,
     confidence: hasSup && hasRes ? 'HIGH' : hasSup || hasRes ? 'MODERATE' : 'LOW',
     confidenceReason: `Derived from verified ${state.keyLevels.sourceTimeframe} swing zones (+${state.keyLevels.minorZoneCount} minor zones).`,
   };
@@ -179,10 +203,12 @@ export function buildInteractiveChartConclusion(input: {
       detected: `${candles.length} candles available on ${timeframe} via ${provider}.`,
       meaning: 'Without verified price bars, trend direction, moving averages, and chart levels cannot be trusted.',
       keyPositive: 'The chart refuses to draw synthetic or guessed price bars.',
+      contradiction: 'Candle history for this chart timeframe is empty or plan-restricted.',
       keyRisk: 'Making trading decisions without verified candle history risks acting on outdated prices.',
       nextAction: isPlanRestricted
         ? 'Switch back to XAU/USD to analyze live verified gold candles.'
         : 'Click Refresh on the chart toolbar or choose a cached timeframe (such as H4 or D1).',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: '0 verified candles available for the selected symbol and timeframe.',
       dataStatusNote: 'Chart data unavailable.',
@@ -230,13 +256,25 @@ export function buildInteractiveChartConclusion(input: {
       nearestSupport !== null || nearestResistance !== null
         ? `Clear chart boundaries are visible (Support $${fmt(nearestSupport, dp)} · Resistance $${fmt(nearestResistance, dp)}).`
         : `${candles.length} verified candles are plotted cleanly for inspection.`,
+    contradiction:
+      !bullishTrend && !bearishTrend
+        ? `Price sits mixed around moving averages on ${timeframe}, lacking clean trend separation.`
+        : candles.length < 50
+          ? `Only ${candles.length} ${timeframe} bars loaded; EMA50 is still warming up.`
+          : `Single-timeframe (${timeframe}) momentum still requires H4 bias and M15 closed-bar confirmation.`,
     keyRisk:
       candles.length < 50
         ? `Only ${candles.length} bars are loaded on ${timeframe}, so EMA50 and wider swing zones are still warming up.`
         : 'Single-timeframe chart momentum can still conflict with higher-timeframe structure (H4/D1).',
     nextAction:
       'Toggle Structure and Liquidity overlays to inspect swing breaks, then confirm alignment with H4 and H1 before planning an entry.',
-    confidence: candles.length >= 60 ? 'HIGH' : candles.length >= 25 ? 'MODERATE' : 'LOW',
+    finalDecision: 'WAIT',
+    confidence:
+      candles.length >= 60 && (bullishTrend || bearishTrend)
+        ? 'HIGH'
+        : candles.length >= 25
+          ? 'MODERATE'
+          : 'LOW',
     confidenceReason: `Based on ${candles.length} verified ${timeframe} bars from ${provider}.`,
     dataStatusNote: candles.length < 50 ? `Limited history (${candles.length} bars) on ${timeframe}.` : null,
   };
@@ -262,8 +300,10 @@ export function buildMarketsOverviewConclusion(input: {
       detected: '0 instruments and no verified XAU/USD snapshot available.',
       meaning: 'Without live or cached market data, trend and cross-asset comparisons are unavailable.',
       keyPositive: 'The system explicitly discloses missing data instead of guessing market direction.',
+      contradiction: 'Watchlist feeds and XAU/USD snapshot are both missing or unloaded.',
       keyRisk: 'Making directional assumptions without verified feeds risks trading blindly.',
       nextAction: 'Refresh the market feed or run the Dual Diagnostic Probe to verify Twelve Data connectivity.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: '0 verified instruments and no authoritative XAU/USD state loaded.',
       dataStatusNote: 'Market overview feed currently empty.',
@@ -310,13 +350,20 @@ export function buildMarketsOverviewConclusion(input: {
           ? 'Downward structure favours watching for selling setups on failed rallies rather than trying to catch a falling knife.'
           : 'Sideways movement means breakouts often fail; patience around the edges of the range is safer than trading the middle.',
     keyPositive: `Primary XAU/USD benchmark is tracked across verified market feeds (${xauState?.providerLabel ?? 'REST feeds'}).`,
+    contradiction:
+      restrictedCount > 0
+        ? `${restrictedCount} secondary macro benchmark(s) are unavailable on this API tier.`
+        : movementLabel === 'MOVING SIDEWAYS'
+          ? 'Market regime is sideways/mixed without confirmed directional breakout.'
+          : 'Watchlist movement gives macro context only, not lower-timeframe trade confirmation.',
     keyRisk:
       restrictedCount > 0
         ? `${restrictedCount} secondary reference symbol(s) are restricted by the free API plan and show no live quote.`
         : 'Cross-asset correlation shifts (such as USD or bond yields) can rapidly reverse gold intraday.',
     nextAction:
       'Focus execution research on XAU/USD and use the Dual Diagnostic Probe only if you notice stale timestamps.',
-    confidence: xauState?.isDataReliable ? 'HIGH' : 'MODERATE',
+    finalDecision: 'WAIT',
+    confidence: xauState?.isDataReliable && movementLabel !== 'MOVING SIDEWAYS' ? 'HIGH' : 'MODERATE',
     confidenceReason: xauState?.isDataReliable
       ? `Verified XAU/USD candles loaded (${xauState.freshnessLabel}).`
       : 'Using watchlist snapshot while full multi-timeframe candles finish syncing.',
@@ -381,8 +428,10 @@ export function buildMarketStructureConclusion(
       detected: `${ms?.confirmedCandleCount ?? 0} closed candles evaluated.`,
       meaning: 'Without confirmed swing highs and lows, directional bias cannot be verified reliably.',
       keyPositive: 'Avoids guessing trend direction from too few candles.',
+      contradiction: `Only ${ms?.confirmedCandleCount ?? 0} closed candles available; swing sequence is incomplete.`,
       keyRisk: 'Trading without confirmed structure turns setups into coin flips.',
       nextAction: 'Load additional historical candles on H4 or D1 before evaluating directional setups.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'Minimum confirmed swing count has not been met.',
     };
@@ -421,6 +470,10 @@ export function buildMarketStructureConclusion(
     keyPositive: ms.latestEvent
       ? `Clear closed-candle break recorded: ${ms.latestEvent.explanation}`
       : `${ms.swings.length} confirmed non-repainting swing pivots mapped cleanly.`,
+    contradiction:
+      !supportsBuy && !supportsSell
+        ? `Market structure is ${ms.regime.toLowerCase()} with no established BOS trend sequence.`
+        : 'Higher-timeframe structure bias alone still requires H1 zone clearance and M15 closed-bar entry confirmation.',
     keyRisk: ms.limitations[0] ?? (changing
       ? 'Early structure shifts frequently whip back into the prior range before confirming.'
       : `A closed candle beyond $${fmt(supportsBuy ? ms.protectedLow?.price : ms.protectedHigh?.price, dp)} would invalidate the current trend.`),
@@ -429,7 +482,11 @@ export function buildMarketStructureConclusion(
       : supportsSell
         ? 'Look for bearish setups near resistance or rally zones and avoid catching lows prematurely.'
         : 'Wait for a confirmed closed-candle break of the range boundary before committing to a direction.',
-    confidence: ms.confirmedCandleCount >= 40 && ms.swings.length >= 4 ? 'HIGH' : 'MODERATE',
+    finalDecision: 'WAIT',
+    confidence:
+      (supportsBuy || supportsSell) && !changing && ms.confirmedCandleCount >= 40 && ms.swings.length >= 4
+        ? 'HIGH'
+        : 'MODERATE',
     confidenceReason: `Evaluated ${ms.confirmedCandleCount} closed ${ms.timeframe} candles with ${ms.swings.length} confirmed swing pivots.`,
   };
 }
@@ -448,8 +505,10 @@ export function buildSupportResistanceConclusion(
       detected: `${sr?.confirmedCandleCount ?? 0} closed candles available.`,
       meaning: 'Key reaction levels are unknown right now.',
       keyPositive: 'No unverified price zones were fabricated.',
+      contradiction: 'Candle history is missing, leaving key horizontal barriers unmapped.',
       keyRisk: 'Entering without clear support or resistance leaves no logical stop-loss anchor.',
       nextAction: 'Refresh candles and review once swing clusters populate.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'Reference price or candle history is missing.',
     };
@@ -485,10 +544,14 @@ export function buildSupportResistanceConclusion(
     keyPositive: sup || res
       ? `Zone thickness is strictly capped using ATR so levels stay tight and actionable rather than overly wide.`
       : 'Clean swing filtering prevents chart clutter.',
+    contradiction: retestingZone
+      ? 'Active zone retest can produce either a clean bounce/rejection or a breakdown; wait for candle close.'
+      : 'Support and resistance zones show reaction areas rather than complete multi-timeframe entry signals.',
     keyRisk: sr.limitations[0] ?? 'Levels tested repeatedly can weaken and break cleanly on high-momentum sessions.',
     nextAction: retestingZone
       ? 'Wait for a confirmed closed-candle rejection or clean break through the zone before acting.'
       : 'Wait for price to approach the nearest major support or resistance zone rather than entering in open air.',
+    finalDecision: 'WAIT',
     confidence: sr.autoZones.length >= 2 && sr.confirmedCandleCount >= 40 ? 'HIGH' : 'MODERATE',
     confidenceReason: `${sr.autoZones.length} bounded zones derived from ${sr.confirmedCandleCount} closed ${sr.timeframe} bars.`,
   };
@@ -508,8 +571,10 @@ export function buildLiquidityConclusion(
       detected: '0 liquidity pools available.',
       meaning: 'It is not yet possible to tell whether recent highs or lows were swept.',
       keyPositive: 'No artificial liquidity events were generated.',
+      contradiction: 'Verified candles are absent, so equal highs/lows and sweeps are unknown.',
       keyRisk: 'Entering without checking nearby highs/lows increases stop-hunt risk.',
       nextAction: 'Load verified H4 and H1 bars to map buy-side and sell-side liquidity.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'No reference price or closed candle history available.',
     };
@@ -545,11 +610,15 @@ export function buildLiquidityConclusion(
     keyPositive: hasConfirmedSweep
       ? 'The sweep was verified on a closed candle rather than an unfinished intrabar wick.'
       : 'Nearby buy-side and sell-side targets are mapped clearly for take-profit and trap awareness.',
+    contradiction: hasConfirmedSweep
+      ? 'Liquidity sweep detected, but structural follow-through (closed BOS/retest) is not yet proven by liquidity alone.'
+      : 'OTC spot gold has no centralized order book; resting pools are inferred strictly from swing pivots.',
     keyRisk:
       'A liquidity sweep alone is not a complete trade signal — without structural confirmation, price can still continue through the level.',
     nextAction: hasConfirmedSweep
       ? 'Wait for lower-timeframe structure confirmation (such as an M15 break) in the reversal direction before entering.'
       : 'Avoid placing tight stops directly at obvious equal highs or equal lows; watch how price reacts when those pools are reached.',
+    finalDecision: 'WAIT',
     confidence: hasConfirmedSweep ? 'MODERATE' : liq.pools.length > 0 ? 'MODERATE' : 'LOW',
     confidenceReason: `Inferred from ${liq.confirmedCandleCount} closed ${liq.primaryTimeframe} candles (OTC gold lacks centralized order-book depth).`,
   };
@@ -566,8 +635,10 @@ export function buildAmdConclusion(amd: AmdAnalysis | undefined): ModuleConclusi
       detected: 'No AMD state computed.',
       meaning: 'Cannot tell whether gold is ranging, faking out, or expanding.',
       keyPositive: 'Avoids mislabeling random candles as institutional patterns.',
+      contradiction: 'Candle data is absent so range, sweep, or expansion state cannot be evaluated.',
       keyRisk: 'Entering during an unclear phase raises whipsaw exposure.',
       nextAction: 'Refresh market candles to classify current range vs. breakout behaviour.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'AMD engine has not received sufficient closed candles.',
     };
@@ -585,9 +656,9 @@ export function buildAmdConclusion(amd: AmdAnalysis | undefined): ModuleConclusi
       tone: 'caution',
     },
     CONFIRMED_MANIPULATION: {
-      tag: 'FALSE MOVE DETECTED',
-      plain: 'A false move beyond the range boundary was rejected back inside, often preceding a directional move the other way.',
-      tone: 'info',
+      tag: 'MANIPULATION ONLY · NO EXPANSION YET',
+      plain: 'A false move beyond the range boundary swept liquidity back inside, but confirmed directional distribution has NOT started yet.',
+      tone: 'caution',
     },
     BULLISH_DISTRIBUTION: {
       tag: 'UPWARD EXPANSION',
@@ -607,6 +678,8 @@ export function buildAmdConclusion(amd: AmdAnalysis | undefined): ModuleConclusi
   };
 
   const meta = labelMap[amd.classification];
+  const isDistribution =
+    amd.classification === 'BULLISH_DISTRIBUTION' || amd.classification === 'BEARISH_DISTRIBUTION';
 
   return {
     moduleId: 'amd',
@@ -618,25 +691,30 @@ export function buildAmdConclusion(amd: AmdAnalysis | undefined): ModuleConclusi
     meaning:
       amd.classification === 'ACCUMULATION'
         ? 'Sideways ranges frequently trap breakout traders on both sides until a real catalyst or sweep occurs.'
-        : amd.classification === 'BULLISH_DISTRIBUTION' || amd.classification === 'BEARISH_DISTRIBUTION'
+        : isDistribution
           ? 'Momentum is expanding directionally; trend-aligned pullbacks are safer than fading the move.'
-          : amd.classification === 'CONFIRMED_MANIPULATION'
-            ? 'Trapped breakout traders may fuel a reversal back across the range if structure confirms.'
+          : amd.classification === 'CONFIRMED_MANIPULATION' || amd.classification === 'POTENTIAL_MANIPULATION'
+            ? 'A liquidity sweep alone is NOT confirmed distribution. WAIT for closed-candle BOS and structural displacement.'
             : 'Price behaviour is mixed, so AMD neither boosts nor blocks a setup on its own.',
     keyPositive: amd.supportingEvidence[0] ?? 'Evaluated causally on closed candles without repainting.',
+    contradiction:
+      amd.classification === 'CONFIRMED_MANIPULATION' || amd.classification === 'POTENTIAL_MANIPULATION'
+        ? 'Manipulation sweep detected without subsequent closed-candle structural distribution — follow-through remains unverified.'
+        : amd.invalidatingConditions[0] ?? 'AMD is an analytical hypothesis, not a standalone execution signal.',
     keyRisk:
       amd.invalidatingConditions[0] ??
       'AMD is a contextual hypothesis, not a standalone buy or sell signal.',
     nextAction: amd.nextEventToWatch || 'Confirm AMD context alongside H4 structure and key S&R levels.',
+    finalDecision: 'WAIT',
     confidence:
       amd.classification === 'NO_CLEAR_AMD_PATTERN'
         ? 'LOW'
-        : amd.evidenceQuality === 'STRONG'
+        : isDistribution && amd.evidenceQuality === 'STRONG'
           ? 'HIGH'
-          : amd.evidenceQuality === 'MODERATE'
+          : amd.evidenceQuality === 'STRONG' || amd.evidenceQuality === 'MODERATE'
             ? 'MODERATE'
             : 'LOW',
-    confidenceReason: `${amd.evidenceQuality} structural evidence across ${amd.confirmedCandleCount} closed ${amd.timeframe} bars.`,
+    confidenceReason: `${amd.evidenceQuality} structural evidence across ${amd.confirmedCandleCount} closed ${amd.timeframe} bars (manic/manipulation phases capped below HIGH until structural expansion confirms).`,
   };
 }
 
@@ -653,8 +731,10 @@ export function buildMultiTimeframeConclusion(
       detected: '0 timeframes loaded.',
       meaning: 'Relying on a single timeframe increases the chance of trading directly against a larger trend.',
       keyPositive: 'Unloaded timeframes are flagged honestly instead of copying another timeframe’s bias.',
+      contradiction: 'Core timeframes (H4, H1, M15) are currently unloaded.',
       keyRisk: 'Missing H4, H1, or M15 data leaves blind spots in trend direction and entry timing.',
       nextAction: 'Click Load Missing Timeframes to sync D1, H4, H1, and M15 candles.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'No multi-timeframe series loaded.',
     };
@@ -700,6 +780,13 @@ export function buildMultiTimeframeConclusion(
       : mtf.dominantTimeframe
         ? `${mtf.dominantTimeframe} provides the clearest directional anchor right now.`
         : 'Each timeframe is evaluated independently with zero fabricated overlap.',
+    contradiction: isConflict
+      ? mtf.conflictNotes[0] ?? 'Higher and lower timeframes conflict on directional structure.'
+      : isPullback
+        ? 'Lower timeframes are currently counter-trending in a pullback against H4 bias.'
+        : mtf.missingCoreTimeframes.length > 0
+          ? `Core timeframe(s) missing: ${mtf.missingCoreTimeframes.join(', ')}.`
+          : 'Timeframe alignment alone still requires H1 zone clearance, R:R compliance, and news check.',
     keyRisk:
       mtf.conflictNotes[0] ??
       (mtf.missingCoreTimeframes.length > 0
@@ -709,8 +796,9 @@ export function buildMultiTimeframeConclusion(
       mtf.missingCoreTimeframes.length > 0
         ? `Load ${mtf.missingCoreTimeframes.join(', ')} candles, then watch for: ${mtf.entryConfirmationNeeded}`
         : mtf.entryConfirmationNeeded,
+    finalDecision: 'WAIT',
     confidence:
-      mtf.missingCoreTimeframes.length === 0 && !isConflict
+      mtf.missingCoreTimeframes.length === 0 && isAligned
         ? 'HIGH'
         : mtf.loadedTimeframeCount >= 2
           ? 'MODERATE'
@@ -740,8 +828,10 @@ export function buildEmaConclusion(input: {
       detected: `${indReady?.completedCandlesUsed ?? 0} closed candles available.`,
       meaning: 'Moving-average trend filters are paused until enough price history loads.',
       keyPositive: 'The system refuses to score partially seeded EMAs as confirmed momentum.',
+      contradiction: 'Insufficient closed candles to warm up EMA20/EMA50.',
       keyRisk: 'Momentum strength cannot be verified using EMAs yet.',
       nextAction: 'Rely on pure market structure and support/resistance or fetch deeper candle history.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'EMA20/EMA50 require at least 20 and 50 closed bars respectively.',
     };
@@ -796,13 +886,19 @@ export function buildEmaConclusion(input: {
     keyPositive: bothReady
       ? `Both EMA20 and EMA50 have converged cleanly over ${indReady.completedCandlesUsed} closed candles.`
       : 'Warmup transparency prevents over-relying on early moving-average values.',
+    contradiction: !bothReady
+      ? indReady.emaAlignmentCaveat ?? 'EMA50 has not completed minimum warmup bars; momentum stack is unconfirmed.'
+      : !supportsDirection
+        ? 'Moving-average slope does not cleanly confirm directional structure.'
+        : 'EMAs are lagging trend filters and cannot override key S&R or closed-bar confirmation.',
     keyRisk:
       indReady.emaAlignmentCaveat ??
       'EMAs lag sharp news reversals and can whipsaw in sideways markets.',
     nextAction: supportsDirection
       ? 'Use EMA20 as a dynamic pullback guide alongside structural support/resistance.'
       : 'Wait for price and EMA20 to realign cleanly with H4 structure before taking trend-following entries.',
-    confidence: bothReady ? 'HIGH' : 'LOW',
+    finalDecision: 'WAIT',
+    confidence: bothReady && supportsDirection ? 'HIGH' : bothReady ? 'MODERATE' : 'LOW',
     confidenceReason: `EMA20 (${indReady.ema20.readiness}) and EMA50 (${indReady.ema50.readiness}) on ${indReady.completedCandlesUsed} closed ${indReady.sourceTimeframe} candles.`,
   };
 }
@@ -821,8 +917,10 @@ export function buildTradeSetupConclusion(
       detected: 'No active setup evaluation.',
       meaning: 'Cannot verify BUY or SELL conditions yet.',
       keyPositive: 'No unverified trade signal is shown.',
+      contradiction: 'Trade setup engine has not received sufficient closed multi-timeframe bars.',
       keyRisk: 'Acting before evaluation completes bypasses risk checks.',
       nextAction: 'Refresh candles and inspect once all 7 checks populate.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'Setup engine output unavailable.',
     };
@@ -852,14 +950,20 @@ export function buildTradeSetupConclusion(
     summary:
       verdict === 'WAIT'
         ? `Recommendation is WAIT (${passed.length}/${checks.length} checks passed). ${ts.waitDiagnosis?.primaryReason ?? ts.decisionRationale}`
-        : `Recommendation is ${verdict} (${passed.length}/${checks.length} checks passed, 1:${scenario.riskRewardTp1.toFixed(2)} R:R to TP1).`,
+        : `Recommendation is ${verdict} (${passed.length}/${checks.length} checks passed, 1:${scenario.riskRewardTp1.toFixed(2)} R:R from entry $${fmt(scenario.entryReferencePrice, dp)} to TP1).`,
     detected: `Satisfied: ${passed.map((p) => p.label).join(', ') || 'None'}. Missing/Pending: ${missing.map((m) => `${m.label} (${m.status})`).join(', ') || 'None'}.`,
     meaning:
       verdict === 'WAIT'
         ? 'Key confirmation or risk-reward conditions are not yet met, so waiting preserves capital for higher-quality entries.'
-        : `All essential entry conditions align with stop loss at $${fmt(scenario.stopLoss, dp)} and first target at $${fmt(scenario.tp1, dp)}.`,
+        : `All essential entry conditions align with entry $${fmt(scenario.entryReferencePrice, dp)}, stop loss at $${fmt(scenario.stopLoss, dp)}, and first target at $${fmt(scenario.tp1, dp)}.`,
     keyPositive:
       passed[0]?.detail ?? 'Disciplined filtering protects against low-quality setups.',
+    contradiction:
+      scenario.obstructingZoneWarning ??
+      missing[0]?.detail ??
+      (!ts.newsRisk.hasStructuredCalendar
+        ? ts.newsRisk.calendarStatusMessage ?? 'Structured economic calendar is unavailable (RSS only).'
+        : 'All essential structural, MTF, and R:R gates currently agree.'),
     keyRisk:
       missing[0]?.detail ??
       ts.riskAssessment.checks.find((r) => r.status !== 'PASS')?.detail ??
@@ -871,13 +975,24 @@ export function buildTradeSetupConclusion(
           ? `Watch trigger: ${ts.waitDiagnosis.buyActivationCondition}`
           : ts.waitDiagnosis?.sellActivationCondition ?? 'Wait for missing confirmations before sizing an order.'
         : `Transfer this ${verdict} setup to Risk Desk to confirm lot size and stop loss before executing manually.`,
+    finalDecision: verdict,
     confidence:
-      verdict !== 'WAIT' && ts.confluence.tier === 'STRONG'
+      verdict !== 'WAIT' &&
+      ts.confluence.tier === 'STRONG' &&
+      ts.newsRisk.hasStructuredCalendar &&
+      !scenario.obstructingZoneWarning
         ? 'HIGH'
-        : passed.length >= 4
-          ? 'MODERATE'
-          : 'LOW',
-    confidenceReason: `${essPassed}/${essTotal} essential checks and ${supPassed}/${supTotal} supporting checks passed.`,
+        : verdict === 'WAIT' && missing.length >= 2
+          ? 'LOW'
+          : passed.length >= 4
+            ? 'MODERATE'
+            : 'LOW',
+    confidenceReason: `${essPassed}/${essTotal} essential checks and ${supPassed}/${supTotal} supporting checks passed${
+      !ts.newsRisk.hasStructuredCalendar ? ' (capped below HIGH: structured calendar unverified)' : ''
+    }.`,
+    dataStatusNote: !ts.newsRisk.hasStructuredCalendar
+      ? 'Event risk note: structured high-impact calendar is unavailable (RSS headlines only).'
+      : null,
   };
 }
 
@@ -894,8 +1009,10 @@ export function buildCalibrationAuditConclusion(
       detected: 'No calibration run executed in this session.',
       meaning: 'Running this audit reveals exactly which rule blocks setups most often without guessing.',
       keyPositive: 'Uses strictly chronological replay on your verified cached candles.',
+      contradiction: 'Audit replay has not run yet in this browser session.',
       keyRisk: 'Adjusting decision rules without historical audit data can introduce false signals.',
       nextAction: 'Click Run Calibration Audit to inspect WAIT rejection reasons side by side.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'Calibration audit has not been run yet.',
     };
@@ -917,11 +1034,15 @@ export function buildCalibrationAuditConclusion(
         ? 'The engine remains selective and rejects most bars, primarily when price is mid-range or awaiting entry confirmation.'
         : 'Calibration identifies more structured opportunities while preserving explicit invalidation and risk rules.',
     keyPositive: `Every WAIT decision is attributed to a specific rule rather than an opaque score.`,
+    contradiction: sampleLow
+      ? `Only ${report.calibrated.simulatedTrades} simulated setup(s) occurred in this span (<30 statistical minimum).`
+      : 'Historical bar replay excludes spread widening during sudden breaking news.',
     keyRisk: sampleLow
       ? `Only ${report.calibrated.simulatedTrades} simulated trade(s) occurred in this window — far below the 30-trade minimum for statistical reliability.`
       : 'Short historical spans may only reflect a single market regime.',
     nextAction:
       'Use Strategy Lab with a Deep Fetch (up to 500 bars) for deeper multi-month strategy testing.',
+    finalDecision: 'WAIT',
     confidence: sampleLow ? 'LOW' : 'MODERATE',
     confidenceReason: `Evaluated ${report.evaluatedBarRange.count} bars yielding ${report.calibrated.simulatedTrades} simulated setups.`,
     dataStatusNote: sampleLow ? 'Small sample size (<30 trades): treat win rate and expectancy as preliminary.' : null,
@@ -942,8 +1063,10 @@ export function buildAtrVolatilityConclusion(
       detected: 'ATR(14) unavailable.',
       meaning: 'Cannot measure typical candle swing size for stop-loss sizing yet.',
       keyPositive: 'Prevents sizing stops with guessed volatility.',
+      contradiction: 'Insufficient closed candles to calculate 14-period ATR volatility.',
       keyRisk: 'Using fixed tight stops during volatile gold sessions leads to premature stop-outs.',
       nextAction: 'Load candles for the selected timeframe to compute real-time ATR bands.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'Insufficient closed bars for 14-period ATR.',
     };
@@ -968,12 +1091,16 @@ export function buildAtrVolatilityConclusion(
       ? 'Normal-sized stops are easily hit by routine noise right now; keeping the same dollar risk means reducing your lot size.'
       : 'Typical candle range is predictable enough to place stops cleanly beyond nearby structure without excessive risk.',
     keyPositive: 'Stop-loss distance can be anchored directly to verified real-time candle ranges.',
+    contradiction: highVol
+      ? 'Elevated volatility widens required stop distance, cutting achievable reward-to-risk.'
+      : 'ATR measures range size amplitude only, not price direction.',
     keyRisk: highVol
       ? 'Wide candle swings increase slippage and gap risk around news releases.'
       : lowVol
         ? 'Tight ranges produce frequent false starts before real expansion begins.'
         : 'Volatility can jump sharply during London/NY overlaps or USD data releases.',
     nextAction: `Use Risk Desk's 1.5x ATR stop helper (~$${fmt(atr.currentAtr * 1.5, dp)}) so your lot size automatically adapts to current volatility.`,
+    finalDecision: 'WAIT',
     confidence: 'HIGH',
     confidenceReason: `Calculated directly from verified ${atr.timeframe} closed candles.`,
   };
@@ -1012,11 +1139,18 @@ export function buildPatternsAndClustersConclusion(input: {
         ? 'Candlestick patterns carry weight only when they form directly at a meaningful support or resistance cluster in line with higher-timeframe structure.'
         : 'Absence of a candle trigger means price has not yet shown clear rejection or momentum confirmation on this timeframe.',
     keyPositive: `${srLevels.length} pivot-touch S&R cluster(s) give concrete reference prices for alerting.`,
+    contradiction:
+      patterns.length === 0
+        ? 'No decisive reversal/rejection candlestick pattern closed on the latest bar.'
+        : bullPats > 0 && bearPats > 0
+          ? 'Mixed bullish and bearish candle patterns detected simultaneously.'
+          : 'Single candlestick patterns remain non-executable unless aligned with H4 structure and H1 S&R clearance.',
     keyRisk: 'Isolated candlestick patterns in the middle of a range fail frequently if traded without structural confluence.',
     nextAction:
       patterns.length > 0
         ? 'Check whether the detected pattern sits right at a mapped S&R cluster and agrees with H4 bias before considering a trade.'
         : 'Wait for a fresh closed-candle reaction at one of the listed S&R clusters.',
+    finalDecision: 'WAIT',
     confidence: patterns.length > 0 && srLevels.length > 0 ? 'MODERATE' : 'LOW',
     confidenceReason: `Scanned latest closed ${timeframe} candles against ${srLevels.length} dynamic S&R clusters.`,
   };

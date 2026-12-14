@@ -11,8 +11,10 @@ export interface ModuleConclusion {
   readonly detected: string;
   readonly meaning: string;
   readonly keyPositive: string;
+  readonly contradiction: string;
   readonly keyRisk: string;
   readonly nextAction: string;
+  readonly finalDecision: 'BUY' | 'SELL' | 'WAIT';
   readonly confidence: ConfidenceLevel;
   readonly confidenceReason: string;
   readonly dataStatusNote?: string | null;
@@ -41,6 +43,7 @@ export interface SapplerExecutiveSummary {
   readonly plainEnglishConclusion: string;
   readonly pillars: ReadonlyArray<SapplerExecutivePillar>;
   readonly keyPositive: string;
+  readonly mainContradiction: string;
   readonly keyRisk: string;
   readonly nextAction: string;
   readonly confidence: ConfidenceLevel;

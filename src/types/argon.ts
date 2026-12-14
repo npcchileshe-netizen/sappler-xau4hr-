@@ -476,6 +476,15 @@ export interface RiskSettings {
   riskPercent: number;
   leverage: number;
   maxDailyDrawdownPercent: number;
+  accountEquity?: number;
+  accountCurrency?: string;
+  externalOpenPositionsCount?: number;
+  externalOpenTotalLots?: number;
+  externalOpenRiskUsd?: number;
+  externalBrokerPrice?: number | null;
+  externalBrokerLabel?: string;
+  brokerDiscrepancyThreshold?: number;
+  riskProfileVerifiedByUser?: boolean;
 }
 
 export type NewsImpact = 'HIGH' | 'MEDIUM' | 'LOW';
@@ -741,6 +750,7 @@ export interface FinalArgonTradeOutlook {
   alternativeScenario: string;
   entryZoneMin: number;
   entryZoneMax: number;
+  entryReferencePrice?: number;
   stopLoss: number;
   tp1: number;
   tp2: number;
@@ -748,6 +758,9 @@ export interface FinalArgonTradeOutlook {
   rr1: number;
   rr2: number;
   rr3: number;
+  rr1FromCurrentSpot?: number | null;
+  rr1ToInvalidationFromSpot?: number | null;
+  invalidationLevel?: number | null;
   m15ConfirmationTrigger: string;
   invalidationCondition: string;
   scenarioA: DualScenarioPlan;

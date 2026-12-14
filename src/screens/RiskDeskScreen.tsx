@@ -19,6 +19,7 @@ import { useArgonStore } from '../store/useArgonStore';
 import { QUICK_8_SYMBOLS } from '../data/seedData';
 import { computeRealTimeAtrReport, detectSupportResistance } from '../engine/argonAnalysisEngine';
 import {
+  calculateOpenTradesExposure,
   calculatePositionSize,
   calculateStopLossFromLotSize,
   calculateUnrealizedPnl,
@@ -155,11 +156,25 @@ export function RiskDeskScreen() {
   const slNum = Number(stopLoss) || entryNum * 0.995;
   const tpNum = Number(takeProfit) || entryNum * 1.01;
 
+  const openExposure = useMemo(
+    () =>
+      calculateOpenTradesExposure({
+        openTrades,
+        externalOpenCount: riskSettings.externalOpenPositionsCount,
+        externalOpenLots: riskSettings.externalOpenTotalLots,
+        externalOpenRiskUsd: riskSettings.externalOpenRiskUsd,
+        getSpec: (sym) =>
+          brokerSpecsBySymbol[sym.toUpperCase()] ?? getDefaultBrokerSpec(sym, 'METALS'),
+      }),
+    [openTrades, riskSettings, brokerSpecsBySymbol]
+  );
+
   // Shared Part 7 Verified Broker-Aware Sizing Engine (identical to FloatingPositionCalculatorOverlay)
   const verifiedCalc = useMemo(
     () =>
       calculateVerifiedPositionSize({
         accountBalance: riskSettings.accountBalance,
+        accountEquity: riskSettings.accountEquity,
         riskPercent: riskSettings.riskPercent,
         leverage: riskSettings.leverage,
         maxDailyDrawdownPercent: riskSettings.maxDailyDrawdownPercent,
@@ -170,15 +185,18 @@ export function RiskDeskScreen() {
         direction,
         decimalPlaces: instrument.decimalPlaces,
         brokerSpec,
+        existingOpenPositionsCount: openExposure.totalOpenCount,
+        existingOpenTotalLots: openExposure.totalOpenLots,
+        existingOpenRiskUsd: openExposure.totalOpenRiskUsd,
       }),
-    [riskSettings, entryNum, slNum, tpNum, direction, instrument, brokerSpec, pendingRiskDeskTransfer]
+    [riskSettings, entryNum, slNum, tpNum, direction, instrument, brokerSpec, pendingRiskDeskTransfer, openExposure]
   );
 
   // Legacy helper for R:R ladder & mini/micro lot breakdown synced with verified lot size
   const calc = useMemo(
     () =>
       calculatePositionSize({
-        accountBalance: riskSettings.accountBalance,
+        accountBalance: verifiedCalc.effectiveAccountCapital || riskSettings.accountBalance,
         riskPercent: riskSettings.riskPercent,
         leverage: riskSettings.leverage,
         maxDailyDrawdownPercent: riskSettings.maxDailyDrawdownPercent,
@@ -189,13 +207,14 @@ export function RiskDeskScreen() {
         category: instrument.category,
         decimalPlaces: instrument.decimalPlaces,
       }),
-    [riskSettings, entryNum, slNum, tpNum, direction, instrument]
+    [verifiedCalc.effectiveAccountCapital, riskSettings, entryNum, slNum, tpNum, direction, instrument]
   );
 
   const recommendedBaselineCalc = useMemo(
     () =>
       calculateVerifiedPositionSize({
         accountBalance: riskSettings.accountBalance,
+        accountEquity: riskSettings.accountEquity,
         riskPercent: RECOMMENDED_INSTITUTIONAL_RISK_PCT,
         leverage: riskSettings.leverage,
         maxDailyDrawdownPercent: riskSettings.maxDailyDrawdownPercent,
@@ -205,14 +224,18 @@ export function RiskDeskScreen() {
         direction,
         decimalPlaces: instrument.decimalPlaces,
         brokerSpec,
+        existingOpenPositionsCount: openExposure.totalOpenCount,
+        existingOpenTotalLots: openExposure.totalOpenLots,
+        existingOpenRiskUsd: openExposure.totalOpenRiskUsd,
       }),
-    [riskSettings, entryNum, slNum, tpNum, direction, instrument, brokerSpec]
+    [riskSettings, entryNum, slNum, tpNum, direction, instrument, brokerSpec, openExposure]
   );
 
+  const capitalBase = verifiedCalc.effectiveAccountCapital || riskSettings.accountBalance;
   const maxPermittedTradeRiskUsd =
-    riskSettings.accountBalance * (MAX_SINGLE_TRADE_POLICY_PCT / 100);
+    capitalBase * (MAX_SINGLE_TRADE_POLICY_PCT / 100);
   const maxDailyDrawdownUsd =
-    riskSettings.accountBalance * (riskSettings.maxDailyDrawdownPercent / 100);
+    capitalBase * (riskSettings.maxDailyDrawdownPercent / 100);
 
   const riskConclusion = useMemo(
     () =>
@@ -246,7 +269,7 @@ export function RiskDeskScreen() {
   const reverseSl = useMemo(
     () =>
       calculateStopLossFromLotSize({
-        accountBalance: riskSettings.accountBalance,
+        accountBalance: capitalBase,
         riskPercent: riskSettings.riskPercent,
         entryPrice: entryNum,
         desiredLotSize: Number(targetLots) || 0.5,
@@ -254,7 +277,7 @@ export function RiskDeskScreen() {
         category: instrument.category,
         decimalPlaces: instrument.decimalPlaces,
       }),
-    [riskSettings, entryNum, targetLots, direction, instrument]
+    [capitalBase, riskSettings.riskPercent, entryNum, targetLots, direction, instrument]
   );
 
   const candles =
@@ -282,11 +305,12 @@ export function RiskDeskScreen() {
     if (xauAnalysisReport && xauAnalysisReport.symbol === instrument.symbol) {
       const fo = xauAnalysisReport.finalOutlook;
       const dir = fo.primaryDecision === 'SELL' ? 'SELL' : 'BUY';
-      const mid = (fo.entryZoneMin + fo.entryZoneMax) / 2 || instrument.currentPrice;
+      const entryRef =
+        fo.entryReferencePrice ?? ((fo.entryZoneMin + fo.entryZoneMax) / 2 || instrument.currentPrice);
       setDirection(dir);
-      setEntryPrice(formatRawPrice(mid, instrument.decimalPlaces));
+      setEntryPrice(formatRawPrice(entryRef, instrument.decimalPlaces));
       setStopLoss(formatRawPrice(fo.stopLoss, instrument.decimalPlaces));
-      setTakeProfit(formatRawPrice(fo.tp2, instrument.decimalPlaces));
+      setTakeProfit(formatRawPrice(fo.tp1, instrument.decimalPlaces));
       return;
     }
     const dynSr = detectSupportResistance(candles, instrument);
@@ -633,16 +657,20 @@ export function RiskDeskScreen() {
 
         {/* 8 Required Level 1 Cards */}
         <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
-          {/* 1. Account Balance */}
+          {/* 1. Account Balance & Effective Equity */}
           <div className="bg-[#090D1A] border border-[#1E293B] rounded-xl p-3.5 min-w-0">
             <div className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
-              1. Account Balance
+              1. Account Balance / Equity
             </div>
             <div className="text-base sm:text-lg font-mono font-extrabold text-[#F8FAFC] mt-0.5 tabular-nums truncate">
-              {formatUsd(riskSettings.accountBalance)}
+              {formatUsd(capitalBase)}
             </div>
-            <div className="text-[11px] text-[#94A3B8]">
-              Leverage 1:{riskSettings.leverage}
+            <div className="text-[11px] text-[#94A3B8] truncate">
+              {typeof riskSettings.accountEquity === 'number' && riskSettings.accountEquity > 0
+                ? `Bal ${formatUsd(riskSettings.accountBalance)} · Eq ${formatUsd(riskSettings.accountEquity)}`
+                : !riskSettings.riskProfileVerifiedByUser && riskSettings.accountBalance === 50000
+                  ? 'Seeded $50k default (unconfirmed)'
+                  : `Leverage 1:${riskSettings.leverage}`}
             </div>
           </div>
 
@@ -675,12 +703,38 @@ export function RiskDeskScreen() {
             </div>
           </div>
 
-          {/* 4. Recommended Lot Size */}
-          <div className="bg-[#090D1A] border border-[#00E676]/40 rounded-xl p-3.5">
-            <div className="text-[10px] font-bold uppercase tracking-wider text-[#00E676]">
-              4. Recommended Lot Size
+          {/* 4. Recommended Lot Size (Never marked SAFE while unverified or over cap) */}
+          <div
+            className={`bg-[#090D1A] rounded-xl p-3.5 border ${
+              !verifiedCalc.isCalculable || !verifiedCalc.isSafeToTrade
+                ? verifiedCalc.safetyStatusLabel === 'UNVERIFIED_SPEC'
+                  ? 'border-[#FFD700]/45'
+                  : 'border-[#FF3366]/50'
+                : 'border-[#00E676]/40'
+            }`}
+          >
+            <div
+              className={`text-[10px] font-bold uppercase tracking-wider ${
+                verifiedCalc.isSafeToTrade
+                  ? 'text-[#00E676]'
+                  : verifiedCalc.safetyStatusLabel === 'UNVERIFIED_SPEC'
+                    ? 'text-[#FFD700]'
+                    : 'text-[#FF3366]'
+              }`}
+            >
+              4. Lot Size · {verifiedCalc.safetyStatusLabel.replace(/_/g, ' ')}
             </div>
-            <div className="text-xl font-mono font-extrabold text-[#00E676] mt-0.5 tabular-nums">
+            <div
+              className={`text-xl font-mono font-extrabold mt-0.5 tabular-nums ${
+                verifiedCalc.isCalculable
+                  ? verifiedCalc.isSafeToTrade
+                    ? 'text-[#00E676]'
+                    : verifiedCalc.safetyStatusLabel === 'UNVERIFIED_SPEC'
+                      ? 'text-[#FFD700]'
+                      : 'text-[#FF3366]'
+                  : 'text-[#FF3366]'
+              }`}
+            >
               {verifiedCalc.isCalculable ? `${verifiedCalc.roundedLotSize.toFixed(2)} Lots` : 'BLOCKED'}
             </div>
             <div className="text-[11px] font-mono text-[#94A3B8]">
@@ -748,7 +802,7 @@ export function RiskDeskScreen() {
           </div>
         </div>
 
-        {/* Formula Transparency & Shared Calculator Parity Bar */}
+        {/* Formula Transparency & Combined Open Exposure Guard */}
         <div className="rounded-xl bg-[#090D1A] border border-[#1E293B] p-3 space-y-2 text-xs">
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-4 font-mono tabular-nums">
@@ -767,8 +821,18 @@ export function RiskDeskScreen() {
                 </span>
               </span>
               <span>
-                <strong className="text-[#94A3B8]">Shared Engine:</strong>{' '}
-                <span className="text-[#00E676] font-bold">SYNCED WITH FLOATING CALCULATOR</span>
+                <strong className="text-[#94A3B8]">Safety Check:</strong>{' '}
+                <span
+                  className={`font-bold ${
+                    verifiedCalc.isSafeToTrade
+                      ? 'text-[#00E676]'
+                      : verifiedCalc.safetyStatusLabel === 'UNVERIFIED_SPEC'
+                        ? 'text-[#FFD700]'
+                        : 'text-[#FF3366]'
+                  }`}
+                >
+                  {verifiedCalc.safetyStatusLabel.replace(/_/g, ' ')}
+                </span>
               </span>
             </div>
 
@@ -784,6 +848,28 @@ export function RiskDeskScreen() {
               </button>
             )}
           </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-[#1E293B] font-mono text-[11px] tabular-nums">
+            <span className="text-[#CBD5E1]">
+              <strong>Open Positions:</strong> {openExposure.paperOpenCount} Paper ({openExposure.paperOpenLots.toFixed(2)}L) +{' '}
+              {riskSettings.externalOpenPositionsCount ?? 0} External MT5 ({(riskSettings.externalOpenTotalLots ?? 0).toFixed(2)}L)
+              {' → '}
+              <strong className={verifiedCalc.exceedsCombinedExposureCap ? 'text-[#FF3366]' : 'text-[#FFD700]'}>
+                Combined Total: {verifiedCalc.combinedTotalLots.toFixed(2)} Lots · {formatUsd(verifiedCalc.combinedRiskUsd)} ({verifiedCalc.combinedRiskPercent.toFixed(2)}% of capital)
+              </strong>
+            </span>
+          </div>
+
+          {verifiedCalc.riskLimitWarning && (
+            <div className="rounded-lg border border-[#FF3366]/40 bg-[#FF3366]/10 px-2.5 py-1.5 text-[11px] text-[#FCA5A5]">
+              {verifiedCalc.riskLimitWarning}
+            </div>
+          )}
+
+          <div className="text-[11px] text-[#FDE68A] bg-[#FFD700]/8 border border-[#FFD700]/25 rounded-lg px-2.5 py-1.5">
+            <strong>Execution Boundary Notice:</strong> Dashboard calculations and Paper Desk stop-losses are strictly simulation/advisory only and NEVER connect to or protect external MetaTrader 5 (MT5) orders.
+          </div>
+
           {verifiedCalc.formulaSummary && (
             <div className="font-mono text-[11px] text-[#64748B] border-t border-[#1E293B] pt-1.5">
               {verifiedCalc.formulaSummary}
@@ -808,21 +894,42 @@ export function RiskDeskScreen() {
             </h2>
           </div>
 
-          {/* Account Balance */}
+          {/* Account Balance & Live Equity */}
           <div className="space-y-1.5">
-            <label className="text-[11px] font-bold uppercase tracking-wider text-[#94A3B8]">
-              Account Balance (USD)
-            </label>
-            <input
-              type="number"
-              min={100}
-              step={500}
-              value={riskSettings.accountBalance}
-              onChange={(e) =>
-                void updateRiskSettings({ accountBalance: Number(e.target.value) || 1000 })
-              }
-              className="w-full h-10 px-3 rounded-xl bg-[#1E293B] border border-[#283548] font-mono text-sm font-bold text-[#F8FAFC] focus:outline-none focus:border-[#5E72E4]"
-            />
+            <div className="grid grid-cols-2 gap-2">
+              <div>
+                <label className="text-[11px] font-bold uppercase tracking-wider text-[#94A3B8] block mb-1">
+                  Balance (USD)
+                </label>
+                <input
+                  type="number"
+                  min={100}
+                  step={500}
+                  value={riskSettings.accountBalance}
+                  onChange={(e) =>
+                    void updateRiskSettings({ accountBalance: Number(e.target.value) || 1000 })
+                  }
+                  className="w-full h-10 px-3 rounded-xl bg-[#1E293B] border border-[#283548] font-mono text-sm font-bold text-[#F8FAFC] focus:outline-none focus:border-[#5E72E4]"
+                />
+              </div>
+              <div>
+                <label className="text-[11px] font-bold uppercase tracking-wider text-[#94A3B8] block mb-1">
+                  Live Equity (Optional)
+                </label>
+                <input
+                  type="number"
+                  min={50}
+                  step={100}
+                  placeholder="Matches balance"
+                  value={riskSettings.accountEquity ?? ''}
+                  onChange={(e) => {
+                    const v = e.target.value.trim();
+                    void updateRiskSettings({ accountEquity: v === '' ? undefined : Number(v) });
+                  }}
+                  className="w-full h-10 px-3 rounded-xl bg-[#1E293B] border border-[#283548] font-mono text-sm font-bold text-[#F8FAFC] focus:outline-none focus:border-[#11CDEF]"
+                />
+              </div>
+            </div>
             <div className="flex flex-wrap gap-1.5 pt-1">
               {[10000, 25000, 50000, 100000, 250000].map((b) => (
                 <button
@@ -838,6 +945,71 @@ export function RiskDeskScreen() {
                   ${b / 1000}k
                 </button>
               ))}
+            </div>
+            <label className="flex items-center gap-2 text-[11px] text-[#CBD5E1] pt-1 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={Boolean(riskSettings.riskProfileVerifiedByUser)}
+                onChange={(e) =>
+                  void updateRiskSettings({ riskProfileVerifiedByUser: e.target.checked })
+                }
+                className="accent-[#00E676]"
+              />
+              <span>Confirm balance/equity matches my live account</span>
+            </label>
+          </div>
+
+          {/* External MT5 Open Positions Exposure (Aggregate Risk) */}
+          <div className="rounded-xl border border-[#1E293B] bg-[#090D1A] p-3 space-y-2">
+            <div className="text-[10px] font-bold uppercase tracking-wider text-[#FFD700]">
+              External MT5 Open Exposure (Aggregate Risk)
+            </div>
+            <div className="grid grid-cols-3 gap-2 text-[11px]">
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-[#64748B] block">Positions</span>
+                <input
+                  type="number"
+                  min={0}
+                  max={100}
+                  value={riskSettings.externalOpenPositionsCount ?? 0}
+                  onChange={(e) =>
+                    void updateRiskSettings({
+                      externalOpenPositionsCount: Math.max(0, Math.floor(Number(e.target.value) || 0)),
+                    })
+                  }
+                  className="w-full h-8 px-2 rounded-lg bg-[#1E293B] border border-[#283548] font-mono font-bold text-[#F8FAFC]"
+                />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-[#64748B] block">Total Lots</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={0.01}
+                  value={riskSettings.externalOpenTotalLots ?? 0}
+                  onChange={(e) =>
+                    void updateRiskSettings({
+                      externalOpenTotalLots: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                  className="w-full h-8 px-2 rounded-lg bg-[#1E293B] border border-[#283548] font-mono font-bold text-[#F8FAFC]"
+                />
+              </label>
+              <label className="space-y-0.5">
+                <span className="text-[10px] text-[#64748B] block">Open Risk ($)</span>
+                <input
+                  type="number"
+                  min={0}
+                  step={5}
+                  value={riskSettings.externalOpenRiskUsd ?? 0}
+                  onChange={(e) =>
+                    void updateRiskSettings({
+                      externalOpenRiskUsd: Math.max(0, Number(e.target.value) || 0),
+                    })
+                  }
+                  className="w-full h-8 px-2 rounded-lg bg-[#1E293B] border border-[#283548] font-mono font-bold text-[#F8FAFC]"
+                />
+              </label>
             </div>
           </div>
 

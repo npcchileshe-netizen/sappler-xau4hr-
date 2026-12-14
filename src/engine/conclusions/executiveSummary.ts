@@ -108,6 +108,7 @@ export function buildSapplerExecutiveSummary(
         },
       ],
       keyPositive: 'Safeguards prevent acting before verified market candles are loaded.',
+      mainContradiction: 'Price candles across H4, H1, and M15 have not loaded yet.',
       keyRisk: 'Market data is currently unavailable; trading blind carries high risk.',
       nextAction: 'Refresh the XAU/USD feed and wait for H4, H1, and M15 candles to load.',
       confidence: 'INSUFFICIENT_DATA',
@@ -357,7 +358,54 @@ export function buildSapplerExecutiveSummary(
     },
   ];
 
-  // Confidence based strictly on verified data reliability, timeframe coverage & confluence
+  // Identify main contradiction or uncertainty across structure, EMA readiness, AMD, S&R, and calendar verification
+  const contradictionItems: string[] = [];
+  if (!h4Loaded) {
+    contradictionItems.push('H4 primary structure candles are unloaded');
+  } else if (h4Frame.trendDirection === 'NEUTRAL') {
+    contradictionItems.push(`H4 primary structure is ${h4Status.toLowerCase()} (no clean directional break)`);
+  }
+  if (authoritative.marketRegime === 'RANGING' || authoritative.marketRegime === 'TRANSITIONAL') {
+    contradictionItems.push(`active market regime is ${authoritative.marketRegime.toLowerCase().replace(/_/g, ' ')}`);
+  }
+  if (!emaReady) {
+    contradictionItems.push('EMA20/EMA50 indicators are still warming up');
+  }
+  if (
+    authoritative.amd.classification === 'CONFIRMED_MANIPULATION' ||
+    authoritative.amd.classification === 'POTENTIAL_MANIPULATION'
+  ) {
+    contradictionItems.push('AMD shows liquidity manipulation without confirmed structural distribution');
+  }
+  if (authoritative.activeScenario?.obstructingZoneWarning) {
+    contradictionItems.push(authoritative.activeScenario.obstructingZoneWarning);
+  }
+  if (authoritative.disagreements.length > 0) {
+    contradictionItems.push(authoritative.disagreements[0].explanation);
+  }
+  if (!authoritative.newsRisk.hasStructuredCalendar) {
+    contradictionItems.push(
+      authoritative.newsRisk.calendarStatusMessage ??
+        'structured economic calendar is unavailable (RSS headlines only; event risk not fully verified)'
+    );
+  }
+  const mainContradiction =
+    contradictionItems.length > 0
+      ? contradictionItems.slice(0, 2).join('; ') + '.'
+      : 'No material contradiction detected across loaded timeframes and risk checks.';
+
+  const hasStructuralWeakness =
+    !h4Loaded ||
+    h4Frame.trendDirection === 'NEUTRAL' ||
+    authoritative.marketRegime === 'RANGING' ||
+    authoritative.marketRegime === 'TRANSITIONAL' ||
+    !emaReady ||
+    authoritative.amd.classification === 'CONFIRMED_MANIPULATION' ||
+    authoritative.amd.classification === 'POTENTIAL_MANIPULATION' ||
+    !authoritative.newsRisk.hasStructuredCalendar ||
+    Boolean(authoritative.activeScenario?.obstructingZoneWarning);
+
+  // Confidence based strictly on verified data reliability, timeframe coverage, structure alignment, and confirmation
   const loadedMtfCount = mtf?.loadedTimeframeCount ?? 0;
   let confidence: ConfidenceLevel = 'MODERATE';
   let confidenceReason = '';
@@ -369,7 +417,12 @@ export function buildSapplerExecutiveSummary(
   } else if (
     authoritative.priceStatus === 'STALE' ||
     loadedMtfCount < 2 ||
-    authoritative.disagreements.some((d) => d.severity === 'MATERIAL')
+    authoritative.disagreements.some((d) => d.severity === 'MATERIAL') ||
+    (verdict === 'WAIT' &&
+      (authoritative.marketRegime === 'RANGING' ||
+        !emaReady ||
+        authoritative.amd.classification === 'CONFIRMED_MANIPULATION' ||
+        authoritative.amd.classification === 'POTENTIAL_MANIPULATION'))
   ) {
     confidence = 'LOW';
     confidenceReason =
@@ -377,43 +430,52 @@ export function buildSapplerExecutiveSummary(
         ? 'Market feed is currently stale; refresh before making decisions.'
         : loadedMtfCount < 2
           ? 'Only a single timeframe is loaded; multi-timeframe confirmation is incomplete.'
-          : 'Core modules disagree on direction or timing, lowering trade certainty.';
+          : authoritative.disagreements.some((d) => d.severity === 'MATERIAL')
+            ? 'Core modules disagree on direction or timing, lowering trade certainty.'
+            : `Execution stays WAIT because ${contradictionItems[0] ?? 'structural confirmation is incomplete'}.`;
   } else if (
+    verdict !== 'WAIT' &&
     authoritative.confluence.tier === 'STRONG' &&
     loadedMtfCount >= 3 &&
-    !authoritative.newsRisk.isUnavailable
+    !authoritative.newsRisk.isUnavailable &&
+    authoritative.newsRisk.hasStructuredCalendar &&
+    authoritative.priceStatus === 'FRESH' &&
+    !hasStructuralWeakness
   ) {
     confidence = 'HIGH';
-    confidenceReason = `${authoritative.confluence.passedCount}/${authoritative.confluence.totalChecks} checks aligned across ${loadedMtfCount} loaded timeframes with verified ${authoritative.providerLabel} candles.`;
+    confidenceReason = `${authoritative.confluence.passedCount}/${authoritative.confluence.totalChecks} checks aligned across ${loadedMtfCount} loaded timeframes with verified LIVE ${authoritative.providerLabel} candles and structured calendar check.`;
   } else {
     confidence = 'MODERATE';
-    confidenceReason = `${authoritative.confluence.passedCount}/${authoritative.confluence.totalChecks} confluence checks passed across ${Math.max(1, loadedMtfCount)} loaded timeframe(s) (${authoritative.freshnessLabel}).`;
+    confidenceReason =
+      verdict === 'WAIT'
+        ? `Locked to WAIT (${authoritative.confluence.passedCount}/${authoritative.confluence.totalChecks} checks); capped below HIGH because ${contradictionItems[0] ?? 'entry confirmation is incomplete'}.`
+        : `${authoritative.confluence.passedCount}/${authoritative.confluence.totalChecks} confluence checks passed across ${Math.max(1, loadedMtfCount)} loaded timeframe(s) (${authoritative.freshnessLabel}); capped at Moderate until ${contradictionItems[0] ?? 'full alignment confirms'}.`;
   }
 
   const headline =
     verdict === 'BUY'
-      ? `${symbol} — BUY Opportunity Confirmed (${authoritative.confluence.passedCount}/${authoritative.confluence.totalChecks} Checks)`
+      ? `${symbol} — BUY Setup Confirmed (${authoritative.confluence.passedCount}/${authoritative.confluence.totalChecks} Checks)`
       : verdict === 'SELL'
-        ? `${symbol} — SELL Opportunity Confirmed (${authoritative.confluence.passedCount}/${authoritative.confluence.totalChecks} Checks)`
+        ? `${symbol} — SELL Setup Confirmed (${authoritative.confluence.passedCount}/${authoritative.confluence.totalChecks} Checks)`
         : authoritative.opportunityClassification === 'DEVELOPING_SETUP'
           ? `${symbol} — WAIT (Setup Developing · Missing Confirmation)`
           : `${symbol} — WAIT (No Confirmed Trade Opportunity)`;
 
   const plainEnglishConclusion =
     verdict === 'BUY'
-      ? `Gold shows a confirmed bullish setup around ${priceText} with aligned structure and acceptable risk-to-reward. Verify your stop loss, position size, and upcoming USD news before placing a manual order.`
+      ? `Gold shows a confirmed bullish setup around ${priceText} with aligned structure and acceptable risk-to-reward. Verify your stop loss, broker contract position size, and manual USD news schedule before entering.`
       : verdict === 'SELL'
-        ? `Gold shows a confirmed bearish setup around ${priceText} with aligned downward structure and acceptable risk-to-reward. Confirm stop placement, lot size, and macro risk before acting.`
+        ? `Gold shows a confirmed bearish setup around ${priceText} with aligned downward structure and acceptable risk-to-reward. Verify stop placement, lot size, nearby support, and macro risk before acting.`
         : hasUnreliableData
           ? `Current ${symbol} data is incomplete or unreliable, so the system holds a strict WAIT decision. Refresh verified candles before considering any position.`
           : authoritative.newsRisk.vetoApplied
             ? `High-impact economic news currently restricts execution, overriding technical signals to WAIT. Protect capital until event volatility settles.`
-            : `${authoritative.decisionRationale} Because essential confirmation is missing or timeframes do not fully agree, the clear conclusion is WAIT.`;
+            : `${authoritative.decisionRationale} Main uncertainty: ${mainContradiction} Decision remains WAIT.`;
 
   const keyPositive =
     authoritative.confluence.supportingChecks[0]?.detail ??
     (authoritative.directionalBias !== 'NEUTRAL'
-      ? `Primary ${authoritative.timeframe} direction leans ${authoritative.directionalBias.toLowerCase()}.`
+      ? `Primary ${authoritative.timeframe} bias leans ${authoritative.directionalBias.toLowerCase()}.`
       : 'Capital is protected by avoiding low-conviction sideways price action.');
 
   const keyRisk =
@@ -426,7 +488,7 @@ export function buildSapplerExecutiveSummary(
       ? `Verify ${verdict} lot size on Risk Desk (SL ${fmtNum(
           authoritative.activeScenario?.stopLoss,
           dp
-        )} · TP1 ${fmtNum(authoritative.activeScenario?.tp1, dp)}) and enter only on closed-candle confirmation.`
+        )} · TP1 ${fmtNum(authoritative.activeScenario?.tp1, dp)}) and confirm manual calendar risk.`
       : authoritative.nextMoveToWatch;
 
   const dataIntegrityNote = `${authoritative.providerLabel} · ${authoritative.freshnessLabel}${
@@ -434,7 +496,11 @@ export function buildSapplerExecutiveSummary(
       ? ` · ${authoritative.confirmedCandleCount} closed bars`
       : ''
   }${authoritative.priceStatus === 'STALE' ? ' · Feed is stale, refresh recommended' : ''}${
-    authoritative.newsRisk.isUnavailable ? ' · News feed unavailable' : ''
+    authoritative.newsRisk.isUnavailable
+      ? ' · News/calendar feed unavailable'
+      : !authoritative.newsRisk.hasStructuredCalendar
+        ? ' · RSS headlines only (structured calendar unverified)'
+        : ''
   }`;
 
   return {
@@ -444,6 +510,7 @@ export function buildSapplerExecutiveSummary(
     plainEnglishConclusion,
     pillars,
     keyPositive,
+    mainContradiction,
     keyRisk,
     nextAction,
     confidence,

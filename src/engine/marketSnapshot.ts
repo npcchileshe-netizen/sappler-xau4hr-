@@ -818,3 +818,146 @@ export function buildMarketSnapshot(input: MarketSnapshotInput): MarketSnapshotR
     integrityNote,
   };
 }
+
+export interface MarketDataAlignmentReport {
+  readonly symbol: string;
+  readonly primarySource: string;
+  readonly primaryPrice: number | null;
+  readonly primaryTimestampUtc: string | null;
+  readonly primaryTimestampCat: string | null;
+  readonly primaryCandleStatus: 'COMPLETED' | 'FORMING' | 'UNAVAILABLE';
+  readonly secondarySource: string;
+  readonly secondaryPrice: number | null;
+  readonly secondaryTimestampUtc: string | null;
+  readonly secondaryDelaySeconds: number | null;
+  readonly externalBrokerSource: string | null;
+  readonly externalBrokerPrice: number | null;
+  readonly feedDiffPrice: number | null;
+  readonly feedDiffPct: number | null;
+  readonly brokerDiffPrice: number | null;
+  readonly brokerDiffPct: number | null;
+  readonly thresholdPrice: number;
+  readonly hasFeedDiscrepancyWarning: boolean;
+  readonly hasBrokerDiscrepancyWarning: boolean;
+  readonly hasAnyWarning: boolean;
+  readonly warningMessage: string | null;
+  readonly summary: string;
+}
+
+export function evaluateMarketDataAlignment(params: {
+  readonly symbol: string;
+  readonly primarySource?: string | null;
+  readonly primaryPrice: number | null;
+  readonly primaryTimestampUtc?: string | null;
+  readonly primaryTimestampCat?: string | null;
+  readonly latestCandleIsComplete?: boolean | null;
+  readonly secondarySource?: string | null;
+  readonly secondaryPrice?: number | null;
+  readonly secondaryTimestampUtc?: string | null;
+  readonly secondaryDelaySeconds?: number | null;
+  readonly externalBrokerSource?: string | null;
+  readonly externalBrokerPrice?: number | null;
+  readonly thresholdPrice?: number | null;
+}): MarketDataAlignmentReport {
+  const threshold =
+    typeof params.thresholdPrice === 'number' && Number.isFinite(params.thresholdPrice) && params.thresholdPrice > 0
+      ? params.thresholdPrice
+      : 5.0;
+  const primaryPrice =
+    typeof params.primaryPrice === 'number' && Number.isFinite(params.primaryPrice) && params.primaryPrice > 0
+      ? params.primaryPrice
+      : null;
+  const secondaryPrice =
+    typeof params.secondaryPrice === 'number' && Number.isFinite(params.secondaryPrice) && params.secondaryPrice > 0
+      ? params.secondaryPrice
+      : null;
+  const brokerPrice =
+    typeof params.externalBrokerPrice === 'number' &&
+    Number.isFinite(params.externalBrokerPrice) &&
+    params.externalBrokerPrice > 0
+      ? params.externalBrokerPrice
+      : null;
+
+  const primaryCandleStatus: MarketDataAlignmentReport['primaryCandleStatus'] =
+    params.latestCandleIsComplete === true
+      ? 'COMPLETED'
+      : params.latestCandleIsComplete === false
+        ? 'FORMING'
+        : 'UNAVAILABLE';
+
+  const feedDiffPrice =
+    primaryPrice !== null && secondaryPrice !== null
+      ? Number((primaryPrice - secondaryPrice).toFixed(4))
+      : null;
+  const feedDiffPct =
+    feedDiffPrice !== null && secondaryPrice !== null && secondaryPrice > 0
+      ? Number(((feedDiffPrice / secondaryPrice) * 100).toFixed(3))
+      : null;
+
+  const brokerDiffPrice =
+    primaryPrice !== null && brokerPrice !== null
+      ? Number((primaryPrice - brokerPrice).toFixed(4))
+      : null;
+  const brokerDiffPct =
+    brokerDiffPrice !== null && brokerPrice !== null && brokerPrice > 0
+      ? Number(((brokerDiffPrice / brokerPrice) * 100).toFixed(3))
+      : null;
+
+  const hasFeedDiscrepancyWarning =
+    feedDiffPrice !== null && Math.abs(feedDiffPrice) > threshold;
+  const hasBrokerDiscrepancyWarning =
+    brokerDiffPrice !== null && Math.abs(brokerDiffPrice) > threshold;
+  const hasAnyWarning = hasFeedDiscrepancyWarning || hasBrokerDiscrepancyWarning;
+
+  const primarySource = params.primarySource?.trim() || 'Twelve Data';
+  const secondarySource = params.secondarySource?.trim() || 'MetalflowAPI';
+  const externalBrokerSource = params.externalBrokerSource?.trim() || 'MT5 Broker Reference';
+
+  const warningParts: string[] = [];
+  if (hasBrokerDiscrepancyWarning && brokerDiffPrice !== null && brokerPrice !== null && primaryPrice !== null) {
+    warningParts.push(
+      `${primarySource} (${primaryPrice.toFixed(2)}) differs from ${externalBrokerSource} (${brokerPrice.toFixed(2)}) by ${brokerDiffPrice >= 0 ? '+' : ''}${brokerDiffPrice.toFixed(2)} (${brokerDiffPct?.toFixed(2)}%, above $${threshold.toFixed(2)} threshold) — adjust entry/SL levels to your broker quote before executing on MT5.`
+    );
+  }
+  if (hasFeedDiscrepancyWarning && feedDiffPrice !== null && secondaryPrice !== null && primaryPrice !== null) {
+    const lagNote =
+      typeof params.secondaryDelaySeconds === 'number' && params.secondaryDelaySeconds > 60
+        ? ` (${secondarySource} is delayed ${(params.secondaryDelaySeconds / 3600).toFixed(1)}h)`
+        : '';
+    warningParts.push(
+      `${primarySource} (${primaryPrice.toFixed(2)}) differs from ${secondarySource} (${secondaryPrice.toFixed(2)})${lagNote} by ${feedDiffPrice >= 0 ? '+' : ''}${feedDiffPrice.toFixed(2)} — feeds kept separate (never blended).`
+    );
+  }
+
+  const warningMessage = warningParts.length > 0 ? warningParts.join(' ') : null;
+  const summary =
+    warningMessage ??
+    (brokerPrice !== null && brokerDiffPrice !== null
+      ? `${primarySource} and ${externalBrokerSource} are within $${threshold.toFixed(2)} tolerance (Δ ${brokerDiffPrice >= 0 ? '+' : ''}${brokerDiffPrice.toFixed(2)}). Feeds kept cleanly separated.`
+      : `${primarySource} active (${primaryCandleStatus} bar); secondary and MT5 broker quotes are never silently combined.`);
+
+  return Object.freeze({
+    symbol: params.symbol,
+    primarySource,
+    primaryPrice,
+    primaryTimestampUtc: params.primaryTimestampUtc ?? null,
+    primaryTimestampCat: params.primaryTimestampCat ?? null,
+    primaryCandleStatus,
+    secondarySource,
+    secondaryPrice,
+    secondaryTimestampUtc: params.secondaryTimestampUtc ?? null,
+    secondaryDelaySeconds: params.secondaryDelaySeconds ?? null,
+    externalBrokerSource: brokerPrice !== null ? externalBrokerSource : params.externalBrokerSource ?? null,
+    externalBrokerPrice: brokerPrice,
+    feedDiffPrice,
+    feedDiffPct,
+    brokerDiffPrice,
+    brokerDiffPct,
+    thresholdPrice: threshold,
+    hasFeedDiscrepancyWarning,
+    hasBrokerDiscrepancyWarning,
+    hasAnyWarning,
+    warningMessage,
+    summary,
+  });
+}

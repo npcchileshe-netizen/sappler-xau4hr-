@@ -17,9 +17,11 @@ import {
   TrendingUp,
 } from 'lucide-react';
 import {
-  calculatePositionSize,
+  calculateOpenTradesExposure,
+  calculateVerifiedPositionSize,
   formatPrice,
   formatRawPrice,
+  getDefaultBrokerSpec,
 } from '../../engine/calculations';
 import {
   buildMarketSnapshot,
@@ -99,6 +101,8 @@ export function XauTradeIdeaAnalysisSection({ compactDefault = false }: { compac
   const instrumentAvailability = useArgonStore((s) => s.instrumentAvailability);
   const sentimentState = useArgonStore((s) => s.sentimentState);
   const riskSettings = useArgonStore((s) => s.riskSettings);
+  const brokerSpecsBySymbol = useArgonStore((s) => s.brokerSpecsBySymbol);
+  const trades = useArgonStore((s) => s.trades);
   const manualSRLevels = useArgonStore((s) => s.manualSRLevels);
   const removeManualSRLevel = useArgonStore((s) => s.removeManualSRLevel);
   const intelligenceEngineMode = useArgonStore((s) => s.intelligenceEngineMode);
@@ -142,25 +146,42 @@ export function XauTradeIdeaAnalysisSection({ compactDefault = false }: { compac
     return instruments.find((i) => i.symbol === report.symbol) ?? instruments[0];
   }, [instruments, report]);
 
-  // Unified lot size calculation for the active setup so it matches Risk Desk & Floating Calculator
+  // Unified contract-aware lot size calculation matching Risk Desk & Floating Calculator
   const setupSizing = useMemo(() => {
     if (!report || !inst) return null;
     const fo = report.finalOutlook;
-    const entryMid = (fo.entryZoneMin + fo.entryZoneMax) / 2 || report.currentPrice;
+    const entryRef =
+      fo.entryReferencePrice ?? ((fo.entryZoneMin + fo.entryZoneMax) / 2 || report.currentPrice);
     const dir = fo.primaryDecision === 'SELL' ? 'SELL' : 'BUY';
-    return calculatePositionSize({
+    const brokerSpec =
+      brokerSpecsBySymbol[inst.symbol.toUpperCase()] ??
+      getDefaultBrokerSpec(inst.symbol, inst.category);
+    const openExposure = calculateOpenTradesExposure({
+      openTrades: Array.isArray(trades) ? trades : [],
+      externalOpenCount: riskSettings.externalOpenPositionsCount,
+      externalOpenLots: riskSettings.externalOpenTotalLots,
+      externalOpenRiskUsd: riskSettings.externalOpenRiskUsd,
+      getSpec: (sym) =>
+        brokerSpecsBySymbol[sym.toUpperCase()] ?? getDefaultBrokerSpec(sym, 'METALS'),
+    });
+    return calculateVerifiedPositionSize({
       accountBalance: riskSettings.accountBalance,
+      accountEquity: riskSettings.accountEquity,
       riskPercent: riskSettings.riskPercent,
       leverage: riskSettings.leverage,
       maxDailyDrawdownPercent: riskSettings.maxDailyDrawdownPercent,
-      entryPrice: entryMid,
+      entryPrice: entryRef,
       stopLoss: fo.stopLoss,
-      takeProfit: fo.tp2,
-      type: dir,
-      category: inst.category,
+      tp1: fo.tp1,
+      tp2: fo.tp2,
+      direction: dir,
       decimalPlaces: inst.decimalPlaces,
+      brokerSpec,
+      existingOpenPositionsCount: openExposure.totalOpenCount,
+      existingOpenTotalLots: openExposure.totalOpenLots,
+      existingOpenRiskUsd: openExposure.totalOpenRiskUsd,
     });
-  }, [report, inst, riskSettings]);
+  }, [report, inst, riskSettings, brokerSpecsBySymbol, trades]);
 
   const liveSnapshot = useMemo(() => {
     const sym = report?.symbol ?? inst?.symbol ?? 'XAU/USD';
@@ -1027,6 +1048,9 @@ export function XauTradeIdeaAnalysisSection({ compactDefault = false }: { compac
               <div className="font-mono text-xs font-extrabold text-[#11CDEF] mt-0.5">
                 {entryZoneRangeStr}
               </div>
+              <div className="text-[10px] font-mono text-[#94A3B8] mt-0.5 tabular-nums">
+                Calc Entry: {formatPrice(fo.entryReferencePrice ?? ((fo.entryZoneMin + fo.entryZoneMax) / 2 || report.currentPrice), dp)}
+              </div>
             </div>
 
             <div className="bg-[#111827] border border-[#1E283D] rounded-lg p-2.5">
@@ -1034,6 +1058,11 @@ export function XauTradeIdeaAnalysisSection({ compactDefault = false }: { compac
               <div className="font-mono text-xs font-extrabold text-[#FF3366] mt-0.5">
                 {formatPrice(fo.stopLoss, dp)}
               </div>
+              {fo.invalidationLevel && (
+                <div className="text-[10px] font-mono text-[#94A3B8] mt-0.5 tabular-nums">
+                  Invalid.: {formatPrice(fo.invalidationLevel, dp)}
+                </div>
+              )}
             </div>
 
             <div className="bg-[#111827] border border-[#1E283D] rounded-lg p-2.5">
@@ -1046,18 +1075,31 @@ export function XauTradeIdeaAnalysisSection({ compactDefault = false }: { compac
             </div>
 
             <div className="bg-[#111827] border border-[#1E283D] rounded-lg p-2.5">
-              <div className="text-[10px] font-bold uppercase text-[#64748B]">R:R Ratio (TP2)</div>
-              <div className="font-mono text-sm font-extrabold text-[#FFD700] mt-0.5">
-                1 : {fo.rr2.toFixed(2)}
+              <div className="text-[10px] font-bold uppercase text-[#64748B]">R:R (TP1 / TP2)</div>
+              <div className="font-mono text-sm font-extrabold text-[#FFD700] mt-0.5 tabular-nums">
+                1:{fo.rr1.toFixed(2)} / 1:{fo.rr2.toFixed(2)}
               </div>
+              {fo.rr1FromCurrentSpot !== undefined && fo.rr1FromCurrentSpot !== null && (
+                <div className="text-[10px] font-mono text-[#94A3B8] mt-0.5 tabular-nums">
+                  Spot: {fo.rr1FromCurrentSpot.toFixed(2)}R
+                  {fo.rr1ToInvalidationFromSpot !== null && fo.rr1ToInvalidationFromSpot !== undefined
+                    ? ` (${fo.rr1ToInvalidationFromSpot.toFixed(2)}R inv)`
+                    : ''}
+                </div>
+              )}
             </div>
 
             <div className="bg-[#111827] border border-[#1E283D] rounded-lg p-2.5">
               <div className="text-[10px] font-bold uppercase text-[#64748B]">
                 Rec. Size ({riskSettings.riskPercent}% Risk)
               </div>
-              <div className="font-mono text-sm font-extrabold text-[#F8FAFC] mt-0.5">
-                {setupSizing ? `${setupSizing.lotSize.toFixed(2)} Lots` : '0.50 Lots'}
+              <div className="font-mono text-sm font-extrabold text-[#F8FAFC] mt-0.5 tabular-nums">
+                {setupSizing && setupSizing.isCalculable
+                  ? `${setupSizing.roundedLotSize.toFixed(2)} Lots`
+                  : 'Blocked'}
+              </div>
+              <div className="text-[10px] font-mono text-[#FFD700] mt-0.5">
+                {setupSizing?.isSafeToTrade ? 'Verified Spec' : 'Unverified Spec / Sim'}
               </div>
             </div>
           </div>
@@ -1114,16 +1156,16 @@ export function XauTradeIdeaAnalysisSection({ compactDefault = false }: { compac
                     openPlaceTradeModal({
                       symbol: report.symbol,
                       type: fo.primaryDecision === 'SELL' ? 'SELL' : 'BUY',
-                      lotSize: Number((setupSizing?.lotSize ?? 0.5).toFixed(2)),
+                      lotSize: Number((setupSizing?.roundedLotSize ?? 0.5).toFixed(2)),
                       stopLoss: Number(formatRawPrice(fo.stopLoss, dp)),
-                      takeProfit: Number(formatRawPrice(fo.tp2, dp)),
+                      takeProfit: Number(formatRawPrice(fo.tp1, dp)),
                     })
                   }
                   className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-[#5E72E4] hover:bg-[#4F63D8] text-white text-xs font-bold cursor-pointer"
                 >
                   <Target className="w-3.5 h-3.5" />
                   <span>
-                    Open Order Ticket ({(setupSizing?.lotSize ?? 0.5).toFixed(2)} Lots)
+                    Open Order Ticket ({(setupSizing?.roundedLotSize ?? 0.5).toFixed(2)} Lots)
                   </span>
                 </button>
               )}

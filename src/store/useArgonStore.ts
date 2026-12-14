@@ -2119,6 +2119,72 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
         Math.max(0.5, Number(patch.maxDailyDrawdownPercent ?? s.riskSettings.maxDailyDrawdownPercent) || 4.0)
       ),
     };
+    if ('accountEquity' in patch) {
+      if (
+        patch.accountEquity === undefined ||
+        patch.accountEquity === null ||
+        !Number.isFinite(patch.accountEquity) ||
+        patch.accountEquity <= 0
+      ) {
+        delete updated.accountEquity;
+      } else {
+        updated.accountEquity = Math.min(1e9, Math.max(50, patch.accountEquity));
+      }
+    } else if (
+      typeof s.riskSettings.accountEquity === 'number' &&
+      Number.isFinite(s.riskSettings.accountEquity) &&
+      s.riskSettings.accountEquity > 0
+    ) {
+      updated.accountEquity = Math.min(1e9, Math.max(50, s.riskSettings.accountEquity));
+    }
+    const nextExtCount =
+      patch.externalOpenPositionsCount !== undefined
+        ? patch.externalOpenPositionsCount
+        : s.riskSettings.externalOpenPositionsCount;
+    if (typeof nextExtCount === 'number' && Number.isFinite(nextExtCount)) {
+      updated.externalOpenPositionsCount = Math.max(0, Math.min(200, Math.floor(nextExtCount)));
+    }
+    const nextExtLots =
+      patch.externalOpenTotalLots !== undefined
+        ? patch.externalOpenTotalLots
+        : s.riskSettings.externalOpenTotalLots;
+    if (typeof nextExtLots === 'number' && Number.isFinite(nextExtLots)) {
+      updated.externalOpenTotalLots = Math.max(0, Math.min(500, Number(nextExtLots.toFixed(2))));
+    }
+    const nextExtRisk =
+      patch.externalOpenRiskUsd !== undefined
+        ? patch.externalOpenRiskUsd
+        : s.riskSettings.externalOpenRiskUsd;
+    if (typeof nextExtRisk === 'number' && Number.isFinite(nextExtRisk)) {
+      updated.externalOpenRiskUsd = Math.max(0, Math.min(1e9, Number(nextExtRisk.toFixed(2))));
+    }
+    if ('externalBrokerPrice' in patch) {
+      if (
+        patch.externalBrokerPrice === null ||
+        patch.externalBrokerPrice === undefined ||
+        !Number.isFinite(patch.externalBrokerPrice) ||
+        patch.externalBrokerPrice <= 0
+      ) {
+        updated.externalBrokerPrice = null;
+      } else {
+        updated.externalBrokerPrice = patch.externalBrokerPrice;
+      }
+    } else if (s.riskSettings.externalBrokerPrice === null) {
+      updated.externalBrokerPrice = null;
+    } else if (
+      typeof s.riskSettings.externalBrokerPrice === 'number' &&
+      Number.isFinite(s.riskSettings.externalBrokerPrice) &&
+      s.riskSettings.externalBrokerPrice > 0
+    ) {
+      updated.externalBrokerPrice = s.riskSettings.externalBrokerPrice;
+    }
+    const nextThresh =
+      patch.brokerDiscrepancyThreshold !== undefined
+        ? patch.brokerDiscrepancyThreshold
+        : s.riskSettings.brokerDiscrepancyThreshold;
+    if (typeof nextThresh === 'number' && Number.isFinite(nextThresh) && nextThresh > 0) {
+      updated.brokerDiscrepancyThreshold = Math.max(0.1, Math.min(500, nextThresh));
+    }
     const saved = saveLocalCache(LOCAL_WORKSPACE_UID, 'riskSettings', updated);
     set({
       riskSettings: updated,

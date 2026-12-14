@@ -103,6 +103,21 @@ export function NewsScreen() {
       {/* Economic News Risk Conclusion */}
       <ModuleConclusionBar conclusion={newsConclusion} />
 
+      {/* Explicit Calendar vs. RSS Verification Disclosure */}
+      <div className="rounded-xl border border-[#FFD700]/35 bg-[#FFD700]/8 px-4 py-3 text-xs text-[#FDE68A] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+        <div>
+          <span className="font-mono font-extrabold uppercase tracking-wider text-[#FFD700] mr-2">
+            [CALENDAR DATA UNAVAILABLE · RSS HEADLINES ONLY]
+          </span>
+          <span className="text-[#E2E8F0]">
+            The live feed below supplies verified macro RSS news headlines, not a structured economic calendar with pre-release Forecast/Previous/Actual figures. Event risk before FOMC, CPI, or NFP cannot be verified automatically — confirm your external calendar in Zambia CAT before trading.
+          </span>
+        </div>
+        <span className="font-mono text-[10px] font-bold uppercase px-2 py-1 rounded border border-[#FFD700]/40 bg-[#090D1A] text-[#FFD700] whitespace-nowrap shrink-0">
+          {safeNews.filter((n) => n.isCalendarEvent === true).length} Verified Releases · {safeNews.length} RSS Headlines
+        </span>
+      </div>
+
       {newsLoadState === 'ERROR' && (
         <div className="rounded-xl border border-[#FF3366]/40 bg-[#FF3366]/10 px-4 py-2.5 text-xs text-[#FCA5A5]">
           <span className="font-mono font-bold uppercase mr-2">[NEWS DATA UNAVAILABLE]</span>

@@ -411,6 +411,8 @@ export function getDefaultBrokerSpec(symbol: string, category: MarketCategory): 
 export interface VerifiedPositionSizeResult {
   readonly isCalculable: boolean;
   readonly isBrokerVerified: boolean;
+  readonly isSafeToTrade: boolean;
+  readonly safetyStatusLabel: 'VERIFIED_SAFE' | 'UNVERIFIED_SPEC' | 'OVER_RISK' | 'BLOCKED';
   readonly unverifiedWarning: string | null;
   readonly missingFields: ReadonlyArray<string>;
   readonly geometryErrors: ReadonlyArray<string>;
@@ -419,6 +421,7 @@ export interface VerifiedPositionSizeResult {
   readonly clippedByMinMax: boolean;
   readonly minLotExceedsRisk: boolean;
   readonly exceedsMaxDailyDrawdown: boolean;
+  readonly exceedsCombinedExposureCap: boolean;
   readonly actualRiskPercent: number;
   readonly riskLimitWarning: string | null;
   readonly units: number;
@@ -436,7 +439,62 @@ export interface VerifiedPositionSizeResult {
   readonly effectiveLeverage: number;
   readonly breakEvenWinRatePct: number;
   readonly consecutiveLossesToDailyCap: number;
+  readonly effectiveAccountCapital: number;
+  readonly existingOpenPositionsCount: number;
+  readonly existingOpenTotalLots: number;
+  readonly existingOpenRiskUsd: number;
+  readonly combinedTotalLots: number;
+  readonly combinedRiskUsd: number;
+  readonly combinedRiskPercent: number;
   readonly formulaSummary: string;
+}
+
+export function calculateOpenTradesExposure(params: {
+  readonly openTrades: ReadonlyArray<Pick<TradeRecord, 'symbol' | 'entryPrice' | 'stopLoss' | 'lotSize' | 'status'>>;
+  readonly externalOpenCount?: number;
+  readonly externalOpenLots?: number;
+  readonly externalOpenRiskUsd?: number;
+  readonly getSpec?: (symbol: string) => BrokerSpecDefaults;
+}): {
+  readonly paperOpenCount: number;
+  readonly paperOpenLots: number;
+  readonly paperOpenRiskUsd: number;
+  readonly unstoppedPaperCount: number;
+  readonly totalOpenCount: number;
+  readonly totalOpenLots: number;
+  readonly totalOpenRiskUsd: number;
+} {
+  const open = (params.openTrades ?? []).filter((t) => t.status === 'OPEN');
+  let paperOpenLots = 0;
+  let paperOpenRiskUsd = 0;
+  let unstoppedPaperCount = 0;
+  for (const t of open) {
+    const lots = Math.max(0, Number(t.lotSize) || 0);
+    paperOpenLots += lots;
+    const spec = params.getSpec ? params.getSpec(t.symbol) : getDefaultBrokerSpec(t.symbol, 'METALS');
+    const tickSize = spec.tickSize ?? 0.01;
+    const tickValue = spec.tickValue ?? 1.0;
+    const conv = spec.conversionRate ?? 1.0;
+    const valPerPt = tickSize > 0 ? (tickValue / tickSize) * conv : 100;
+    if (Number.isFinite(t.stopLoss) && t.stopLoss > 0 && Number.isFinite(t.entryPrice) && t.entryPrice > 0) {
+      paperOpenRiskUsd += Math.abs(t.entryPrice - t.stopLoss) * lots * valPerPt;
+    } else {
+      unstoppedPaperCount += 1;
+    }
+  }
+  const extCount = Math.max(0, Math.floor(params.externalOpenCount ?? 0));
+  const extLots = Math.max(0, Number(params.externalOpenLots ?? 0) || 0);
+  const extRisk = Math.max(0, Number(params.externalOpenRiskUsd ?? 0) || 0);
+
+  return Object.freeze({
+    paperOpenCount: open.length,
+    paperOpenLots: Number(paperOpenLots.toFixed(2)),
+    paperOpenRiskUsd: Number(paperOpenRiskUsd.toFixed(2)),
+    unstoppedPaperCount,
+    totalOpenCount: open.length + extCount,
+    totalOpenLots: Number((paperOpenLots + extLots).toFixed(2)),
+    totalOpenRiskUsd: Number((paperOpenRiskUsd + extRisk).toFixed(2)),
+  });
 }
 
 /**
@@ -446,6 +504,7 @@ export interface VerifiedPositionSizeResult {
  */
 export function calculateVerifiedPositionSize(params: {
   readonly accountBalance: number;
+  readonly accountEquity?: number;
   readonly riskPercent: number;
   readonly leverage: number;
   readonly maxDailyDrawdownPercent: number;
@@ -456,9 +515,13 @@ export function calculateVerifiedPositionSize(params: {
   readonly direction: PositionType;
   readonly decimalPlaces: number;
   readonly brokerSpec: BrokerSpecDefaults;
+  readonly existingOpenPositionsCount?: number;
+  readonly existingOpenTotalLots?: number;
+  readonly existingOpenRiskUsd?: number;
 }): VerifiedPositionSizeResult {
   const {
     accountBalance,
+    accountEquity,
     riskPercent,
     leverage,
     maxDailyDrawdownPercent,
@@ -469,7 +532,18 @@ export function calculateVerifiedPositionSize(params: {
     direction,
     decimalPlaces,
     brokerSpec,
+    existingOpenPositionsCount = 0,
+    existingOpenTotalLots = 0,
+    existingOpenRiskUsd = 0,
   } = params;
+
+  const effectiveAccountCapital =
+    typeof accountEquity === 'number' && Number.isFinite(accountEquity) && accountEquity > 0
+      ? Math.min(accountBalance, accountEquity)
+      : accountBalance;
+  const safeExistingCount = Math.max(0, Math.floor(existingOpenPositionsCount));
+  const safeExistingLots = Math.max(0, Number(existingOpenTotalLots) || 0);
+  const safeExistingRisk = Math.max(0, Number(existingOpenRiskUsd) || 0);
 
   const missingFields: string[] = [];
   if (!Number.isFinite(accountBalance) || accountBalance <= 0) missingFields.push('Account Balance');
@@ -510,13 +584,19 @@ export function calculateVerifiedPositionSize(params: {
   });
 
   const unverifiedWarning = !brokerSpec.verifiedByUser
-    ? `Unverified Broker Spec (${brokerSpec.brokerLabel}): Confirm contract size (${brokerSpec.contractSize ?? '—'}), tick size (${brokerSpec.tickSize ?? '—'}), tick value (${brokerSpec.tickValue ?? '—'}), and lot step (${brokerSpec.lotStep ?? '—'}) against your broker's XAU/USD specification before trading.`
+    ? `Unverified Broker Spec (${brokerSpec.brokerLabel}): Confirm contract size (${brokerSpec.contractSize ?? '—'}), tick size (${brokerSpec.tickSize ?? '—'}), tick value (${brokerSpec.tickValue ?? '—'}), and lot step (${brokerSpec.lotStep ?? '—'}) against your broker's ${brokerSpec.symbol} specification before treating lot size as safe.`
     : null;
 
   if (missingFields.length > 0 || !geom.valid) {
+    const blockedCombinedPct =
+      effectiveAccountCapital > 0
+        ? Number(((safeExistingRisk / effectiveAccountCapital) * 100).toFixed(2))
+        : 0;
     return Object.freeze({
       isCalculable: false,
       isBrokerVerified: brokerSpec.verifiedByUser,
+      isSafeToTrade: false,
+      safetyStatusLabel: 'BLOCKED',
       unverifiedWarning,
       missingFields: Object.freeze(missingFields),
       geometryErrors: geom.errors,
@@ -525,14 +605,15 @@ export function calculateVerifiedPositionSize(params: {
       clippedByMinMax: false,
       minLotExceedsRisk: false,
       exceedsMaxDailyDrawdown: false,
+      exceedsCombinedExposureCap: blockedCombinedPct > Math.max(0.1, maxDailyDrawdownPercent),
       actualRiskPercent: 0,
       riskLimitWarning:
         missingFields.length > 0
           ? `Position sizing cannot be computed reliably: missing ${missingFields.join(', ')}.`
           : `Position sizing blocked: ${geom.errors[0] ?? 'invalid directional trade geometry'}.`,
       units: 0,
-      monetaryRisk: Number.isFinite(accountBalance * (riskPercent / 100))
-        ? Number((accountBalance * (riskPercent / 100)).toFixed(2))
+      monetaryRisk: Number.isFinite(effectiveAccountCapital * (riskPercent / 100))
+        ? Number((effectiveAccountCapital * (riskPercent / 100)).toFixed(2))
         : 0,
       actualRiskAtRoundedLot: 0,
       rewardTp1Usd: 0,
@@ -547,6 +628,13 @@ export function calculateVerifiedPositionSize(params: {
       effectiveLeverage: 0,
       breakEvenWinRatePct: 0,
       consecutiveLossesToDailyCap: 0,
+      effectiveAccountCapital,
+      existingOpenPositionsCount: safeExistingCount,
+      existingOpenTotalLots: Number(safeExistingLots.toFixed(2)),
+      existingOpenRiskUsd: Number(safeExistingRisk.toFixed(2)),
+      combinedTotalLots: Number(safeExistingLots.toFixed(2)),
+      combinedRiskUsd: Number(safeExistingRisk.toFixed(2)),
+      combinedRiskPercent: blockedCombinedPct,
       formulaSummary:
         missingFields.length > 0
           ? `Calculation blocked — missing required input(s): ${missingFields.join(', ')}.`
@@ -565,7 +653,7 @@ export function calculateVerifiedPositionSize(params: {
 
   // Value of a 1.00 price unit move for 1.00 standard lot in account currency
   const valuePerPointPerLot = (tickValue / tickSize) * conversionRate;
-  const monetaryRisk = accountBalance * (riskPercent / 100);
+  const monetaryRisk = effectiveAccountCapital * (riskPercent / 100);
   const lossPerLotAtSl = geom.riskDistance * valuePerPointPerLot;
   const rawLotSize = lossPerLotAtSl > 0 ? monetaryRisk / lossPerLotAtSl : 0;
 
@@ -578,15 +666,28 @@ export function calculateVerifiedPositionSize(params: {
 
   const actualRiskAtRoundedLot = Number((roundedLotSize * lossPerLotAtSl).toFixed(2));
   const actualRiskPercent =
-    accountBalance > 0 ? Number(((actualRiskAtRoundedLot / accountBalance) * 100).toFixed(2)) : 0;
+    effectiveAccountCapital > 0
+      ? Number(((actualRiskAtRoundedLot / effectiveAccountCapital) * 100).toFixed(2))
+      : 0;
   const minLotExceedsRisk = steppedLot < volumeMin && actualRiskAtRoundedLot > monetaryRisk * 1.02;
   const exceedsMaxDailyDrawdown =
     actualRiskPercent > Math.max(0.1, maxDailyDrawdownPercent) ||
     riskPercent > Math.max(0.1, maxDailyDrawdownPercent);
 
+  const combinedTotalLots = Number((roundedLotSize + safeExistingLots).toFixed(2));
+  const combinedRiskUsd = Number((actualRiskAtRoundedLot + safeExistingRisk).toFixed(2));
+  const combinedRiskPercent =
+    effectiveAccountCapital > 0
+      ? Number(((combinedRiskUsd / effectiveAccountCapital) * 100).toFixed(2))
+      : 0;
+  const exceedsCombinedExposureCap =
+    safeExistingRisk > 0 && combinedRiskPercent > Math.max(0.1, maxDailyDrawdownPercent);
+
   let riskLimitWarning: string | null = null;
   if (exceedsMaxDailyDrawdown) {
-    riskLimitWarning = `Actual risk at minimum tradable lot (${actualRiskPercent.toFixed(2)}%, ${brokerSpec.accountCurrency} ${actualRiskAtRoundedLot.toFixed(2)}) exceeds the ${maxDailyDrawdownPercent.toFixed(1)}% daily drawdown limit. Widen balance, tighten stop distance safely, or stand aside.`;
+    riskLimitWarning = `Actual risk (${actualRiskPercent.toFixed(2)}%, ${brokerSpec.accountCurrency} ${actualRiskAtRoundedLot.toFixed(2)}) exceeds the ${maxDailyDrawdownPercent.toFixed(1)}% daily drawdown limit. Widen balance, tighten stop distance safely, or stand aside.`;
+  } else if (exceedsCombinedExposureCap) {
+    riskLimitWarning = `Combined exposure across ${safeExistingCount} existing position(s) (${safeExistingLots.toFixed(2)} lots, ${brokerSpec.accountCurrency} ${safeExistingRisk.toFixed(2)}) plus proposed ${roundedLotSize.toFixed(2)} lots reaches ${combinedRiskPercent.toFixed(2)}% (${brokerSpec.accountCurrency} ${combinedRiskUsd.toFixed(2)}), exceeding your ${maxDailyDrawdownPercent.toFixed(1)}% daily drawdown cap.`;
   } else if (minLotExceedsRisk) {
     riskLimitWarning = `Raw ideal size (${rawLotSize.toFixed(4)} lots) is below broker minimum (${volumeMin} lots). Clamping to ${volumeMin} lots raises actual risk to ${actualRiskPercent.toFixed(2)}% (${brokerSpec.accountCurrency} ${actualRiskAtRoundedLot.toFixed(2)}), above your ${riskPercent.toFixed(2)}% target.`;
   } else if (steppedLot > volumeMax) {
@@ -603,16 +704,30 @@ export function calculateVerifiedPositionSize(params: {
   const slPips = Number((geom.riskDistance * getGeneralPipMultiplier(decimalPlaces)).toFixed(1));
   const notionalUsd = Number((units * entryPrice * conversionRate).toFixed(2));
   const requiredMarginUsd = Number((notionalUsd / safeLeverage).toFixed(2));
-  const effectiveLeverage = Number((notionalUsd / accountBalance).toFixed(2));
+  const effectiveLeverage = Number((notionalUsd / Math.max(1, effectiveAccountCapital)).toFixed(2));
   const breakEvenWinRatePct = Number(((1 / (1 + Math.max(geom.rr1, 1e-6))) * 100).toFixed(1));
   const consecutiveLossesToDailyCap = Math.max(
     1,
     Math.floor(maxDailyDrawdownPercent / Math.max(0.01, actualRiskPercent || riskPercent))
   );
 
+  const isSafeToTrade =
+    brokerSpec.verifiedByUser &&
+    !exceedsMaxDailyDrawdown &&
+    !exceedsCombinedExposureCap &&
+    !minLotExceedsRisk;
+  const safetyStatusLabel: VerifiedPositionSizeResult['safetyStatusLabel'] =
+    exceedsMaxDailyDrawdown || exceedsCombinedExposureCap || minLotExceedsRisk
+      ? 'OVER_RISK'
+      : !brokerSpec.verifiedByUser
+        ? 'UNVERIFIED_SPEC'
+        : 'VERIFIED_SAFE';
+
   return Object.freeze({
     isCalculable: true,
     isBrokerVerified: brokerSpec.verifiedByUser,
+    isSafeToTrade,
+    safetyStatusLabel,
     unverifiedWarning,
     missingFields: Object.freeze([]),
     geometryErrors: Object.freeze([]),
@@ -621,6 +736,7 @@ export function calculateVerifiedPositionSize(params: {
     clippedByMinMax,
     minLotExceedsRisk,
     exceedsMaxDailyDrawdown,
+    exceedsCombinedExposureCap,
     actualRiskPercent,
     riskLimitWarning,
     units,
@@ -638,7 +754,14 @@ export function calculateVerifiedPositionSize(params: {
     effectiveLeverage,
     breakEvenWinRatePct,
     consecutiveLossesToDailyCap,
-    formulaSummary: `Risk ${brokerSpec.accountCurrency} ${monetaryRisk.toFixed(2)} ÷ (SL ${geom.riskDistance.toFixed(decimalPlaces)} × ${valuePerPointPerLot.toFixed(2)}/pt/lot) = ${rawLotSize.toFixed(4)} → ${roundedLotSize} lots (step ${lotStep}, actual risk ${actualRiskPercent.toFixed(2)}%).`,
+    effectiveAccountCapital,
+    existingOpenPositionsCount: safeExistingCount,
+    existingOpenTotalLots: Number(safeExistingLots.toFixed(2)),
+    existingOpenRiskUsd: Number(safeExistingRisk.toFixed(2)),
+    combinedTotalLots,
+    combinedRiskUsd,
+    combinedRiskPercent,
+    formulaSummary: `Risk ${brokerSpec.accountCurrency} ${monetaryRisk.toFixed(2)} on ${brokerSpec.accountCurrency} ${effectiveAccountCapital.toFixed(0)} capital ÷ (SL ${geom.riskDistance.toFixed(decimalPlaces)} × ${valuePerPointPerLot.toFixed(2)}/pt/lot) = ${rawLotSize.toFixed(4)} → ${roundedLotSize} lots (step ${lotStep}, single risk ${actualRiskPercent.toFixed(2)}%${safeExistingLots > 0 ? `, combined ${combinedTotalLots.toFixed(2)} lots / ${combinedRiskPercent.toFixed(2)}%` : ''}).`,
   });
 }
 

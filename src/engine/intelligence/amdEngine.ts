@@ -455,12 +455,13 @@ export function analyzeAmd(input: AmdAnalysisInput): AmdAnalysis {
         : 'MODERATE';
 
     invalidatingConditions.push(
-      `A closed ${input.timeframe} candle beyond the sweep extreme (${fmt(latestConfirmedSweep.invalidationLevel, dp)}) converts this manipulation hypothesis into directional acceptance.`
+      `A closed ${input.timeframe} candle beyond the sweep extreme (${fmt(latestConfirmedSweep.invalidationLevel, dp)}) converts this manipulation hypothesis into directional acceptance.`,
+      'Liquidity sweep alone is NOT confirmed distribution until a subsequent closed-candle BOS/CHoCH and displacement follow-through occur.'
     );
     nextEventToWatch = isSslSweep
       ? `Watch for bullish displacement and a confirmed BOS/CHoCH above nearby structure to confirm transition into Bullish Distribution.`
       : `Watch for bearish displacement and a confirmed BOS/CHoCH below nearby structure to confirm transition into Bearish Distribution.`;
-    summary = `Confirmed Manipulation hypothesis on ${input.timeframe}: ${latestConfirmedSweep.kind} at ${fmt(latestConfirmedSweep.originalLiquidityPrice, dp)} was swept and reclaimed on a closed bar, leaning ${directionalInterpretation.toLowerCase()} pending structural follow-through.`;
+    summary = `Confirmed Manipulation hypothesis on ${input.timeframe}: ${latestConfirmedSweep.kind} at ${fmt(latestConfirmedSweep.originalLiquidityPrice, dp)} was swept and reclaimed on a closed bar, leaning ${directionalInterpretation.toLowerCase()} — NOT confirmed distribution until structural follow-through completes.`;
   } else if (
     latestDevelopingSweep ||
     latestBreakCandidate ||

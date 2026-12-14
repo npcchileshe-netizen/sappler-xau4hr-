@@ -59,8 +59,10 @@ export function buildStrategyLabOverviewConclusion(input: {
       meaning:
         'Systematic testing requires an explicit rule set before backtesting or paper testing can begin.',
       keyPositive: 'Verified historical candles can be deep-fetched with one click.',
+      contradiction: 'No active strategy ruleset is loaded for evaluation.',
       keyRisk: 'Trading without backtested rules makes it impossible to tell if an edge exists.',
       nextAction: 'Open Strategy Builder and configure your first rule version.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'No active strategy selected.',
     };
@@ -78,12 +80,16 @@ export function buildStrategyLabOverviewConclusion(input: {
       meaning:
         'Until a chronological backtest runs, you have no evidence on how often this rule set trades or whether its filters help.',
       keyPositive: 'Strategy rules are explicitly documented and versioned for repeatable testing.',
+      contradiction: lowBars
+        ? `Cached bars (H4=${h4Bars}, H1=${h1Bars}) are shallow for multi-regime validation.`
+        : 'Historical replay has not executed yet for this session.',
       keyRisk: lowBars
         ? 'Short cached bar spans usually produce too few trades to evaluate reliability.'
         : 'Untested rule changes can silently over-filter valid opportunities.',
       nextAction: lowBars
         ? 'Click Deep Fetch (500 Bars) above, then run a Backtest on this version.'
         : 'Switch to the Backtest tab and run a chronological simulation.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'No completed backtest available for the current session.',
     };
@@ -121,6 +127,11 @@ export function buildStrategyLabOverviewConclusion(input: {
     keyPositive: profitable
       ? `Positive expectancy (${fmtR(m.expectancyR)}/trade) survived ECN execution costs.`
       : 'Zero-look-ahead replay caught strategy weakness safely without risking real capital.',
+    contradiction: sampleLow
+      ? `Only ${totalTrades} simulated trade(s) recorded (<30 minimum), so stats may reflect variance.`
+      : restrictiveRule
+        ? `${restrictiveRule.ruleLabel} appears restrictive against alternative setups.`
+        : 'Hypothetical backtests require forward out-of-sample and paper confirmation.',
     keyRisk: sampleLow
       ? `Fewer than 30 completed trades (${totalTrades}) means performance could easily be luck or one short market phase.`
       : `Max drawdown reached ${fmtR(-Math.abs(m.maxDrawdownR))}; out-of-sample walk-forward testing is needed to confirm durability.`,
@@ -129,6 +140,7 @@ export function buildStrategyLabOverviewConclusion(input: {
       : sampleLow
         ? 'Fetch deeper historical bars or run forward Paper Trading to build a 30–50+ trade sample.'
         : 'Validate stability on unseen bars in the Compare & WF tab before relying on this version.',
+    finalDecision: 'WAIT',
     confidence: totalTrades >= 50 ? 'HIGH' : totalTrades >= 30 ? 'MODERATE' : 'LOW',
     confidenceReason: `Based on ${totalTrades} hypothetical backtest trade(s) (minimum 30 recommended; 50–100+ for high confidence).`,
     dataStatusNote: sampleLow
@@ -181,6 +193,11 @@ export function buildStrategyBuilderConclusion(strategy: StrategyVersion): Modul
       ? 'Requiring many filters at once protects against noisy markets but can starve a backtest of enough trades to validate.'
       : 'Clear separation between direction, zone, confirmation, and risk rules makes every rule testable via counterfactual analysis.',
     keyPositive: `Explicit stop-loss (${r.stopLossMethod.replace(/_/g, ' ')}) and take-profit (${r.takeProfitMethod.replace(/_/g, ' ')}) rules remove emotional guesswork.`,
+    contradiction: strict
+      ? 'Stacking 5+ strict requirements simultaneously reduces trade sample size sharply.'
+      : loose
+        ? 'Light confirmation filtering may allow range whipsaws without multi-timeframe confirmation.'
+        : 'Rule design alone still requires out-of-sample backtest proof before assuming edge.',
     keyRisk: highRrTarget
       ? `A high minimum R:R (${r.minRiskReward.toFixed(1)}R) reduces win rate and can reject solid 1.8R–2.0R setups.`
       : strict
@@ -188,6 +205,7 @@ export function buildStrategyBuilderConclusion(strategy: StrategyVersion): Modul
         : 'Looser filters increase exposure during choppy sideways ranges.',
     nextAction:
       'Clone a new version before changing multiple settings so you can compare versions cleanly side by side.',
+    finalDecision: 'WAIT',
     confidence: 'HIGH',
     confidenceReason: 'Direct audit of your saved rule parameters.',
   };
@@ -212,8 +230,10 @@ export function buildBacktestSummaryConclusion(
       meaning:
         'Running a replay verifies trade count, win rate, drawdown, and exact WAIT causes without look-ahead bias.',
       keyPositive: 'Includes conservative stop-loss-first intrabar tie-breaking and ECN execution costs.',
+      contradiction: 'Backtest replay has not been run yet in this session.',
       keyRisk: 'Deploying untested rules risks hidden drawdowns or overly tight filters.',
       nextAction: 'Select your UTC date range and click Run Backtest.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'Awaiting backtest execution.',
     };
@@ -251,6 +271,11 @@ export function buildBacktestSummaryConclusion(
           ? 'Average winners plus win rate generated positive R after realistic ECN costs over this tested span.'
           : 'Losing trades and execution costs outweighed winners over this tested span.',
     keyPositive: `Strict causal replay processed each bar with zero look-ahead bias and realistic ECN costs ($${result.costProfile.spreadDollars} spread, $${result.costProfile.slippageDollarsPerSide}/side slippage).`,
+    contradiction: truncated
+      ? cov.truncationWarning ?? 'Requested replay date span exceeded loaded candles.'
+      : lowSample
+        ? `Only ${totalTrades} trades executed (<30 statistical minimum).`
+        : 'In-sample backtest results still require unseen out-of-sample walk-forward verification.',
     keyRisk: truncated
       ? cov.truncationWarning ?? 'Requested date span exceeded cached verified candles.'
       : lowSample
@@ -260,6 +285,7 @@ export function buildBacktestSummaryConclusion(
       totalTrades === 0 || lowSample
         ? 'Inspect Opportunity Audit and run Rule Effectiveness to see which single rule is filtering out the most opportunities.'
         : 'Test this version in Compare & WF to verify out-of-sample stability on unseen bars.',
+    finalDecision: 'WAIT',
     confidence: totalTrades >= 50 ? 'HIGH' : totalTrades >= 30 ? 'MODERATE' : 'LOW',
     confidenceReason: `${totalTrades} completed hypothetical trades across ${result.barsReplayed} verified bars.`,
     dataStatusNote: truncated
@@ -284,8 +310,10 @@ export function buildOpportunityAuditConclusion(
       detected: 'No opportunity lifecycle records available.',
       meaning: 'Deduplication separates real distinct setups from repeated WAIT bars.',
       keyPositive: 'Prevents inflated rejection counts from repetitive candle checks.',
+      contradiction: 'Backtest opportunity ledger has not been generated yet.',
       keyRisk: 'Without an audit, you cannot tell why a strategy stays in WAIT.',
       nextAction: 'Run a backtest first, then inspect unique setups here.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'No backtest opportunity ledger available.',
     };
@@ -312,12 +340,16 @@ export function buildOpportunityAuditConclusion(
     meaning:
       'Collapsing consecutive evaluations into unique setups shows the true number of distinct market opportunities rather than counting the same waiting bar 10 times.',
     keyPositive: `Removed ${summary.repeatedEvaluationsCollapsed} duplicate bar-by-bar evaluations for accurate auditing.`,
+    contradiction: topReason
+      ? `${topReason.label} rejected ${topReason.pctOfRejected.toFixed(0)}% of setup candidates (${approvalRate.toFixed(1)}% approved).`
+      : 'Deduplicated historical lifecycle logs do not predict future regime win rates.',
     keyRisk:
       topReason && topReason.pctOfRejected >= 45
         ? `${topReason.label} alone accounts for ${topReason.pctOfRejected.toFixed(0)}% of rejections — verify whether it is protecting quality or over-restricting.`
         : 'Low approval rates reduce sample size and slow statistical validation.',
     nextAction:
       'Open Rule Effectiveness to test relaxing the top blocker in a controlled counterfactual before editing your strategy.',
+    finalDecision: 'WAIT',
     confidence: summary.uniqueOpportunitiesCount >= 15 ? 'HIGH' : 'MODERATE',
     confidenceReason: `Audited ${summary.uniqueOpportunitiesCount} deduplicated setups from ${summary.totalRawBarEvaluations} bar checks.`,
   };
@@ -338,8 +370,10 @@ export function buildRuleEffectivenessConclusion(
       meaning:
         'Measuring performance with one rule relaxed at a time shows which rules genuinely reduce drawdown vs. which ones block good setups.',
       keyPositive: 'Runs completely read-only so your saved strategy is never modified automatically.',
+      contradiction: 'Single-rule ablation test has not been executed yet.',
       keyRisk: 'Guessing which rule to remove without counterfactual proof often degrades drawdown.',
       nextAction: 'Click Run Rule Effectiveness Analysis above.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'Counterfactual study not yet executed.',
     };
@@ -373,6 +407,11 @@ export function buildRuleEffectivenessConclusion(
       'A good trading filter earns its keep by avoiding losing setups and shrinking max drawdown, not just shrinking trade count.',
     keyPositive:
       'Every rule was isolated over the exact same bars and ECN costs for an apples-to-apples comparison.',
+    contradiction: lowSample
+      ? `Baseline only has ${baseTrades} trades (<30 minimum); single-rule deltas can swing with regime luck.`
+      : restrictive.length > 0
+        ? `${restrictive[0].ruleLabel} blocked ${restrictive[0].tradeFrequencyDelta} potential trades inside the tested range.`
+        : 'Counterfactual tests isolate one rule at a time rather than multi-rule interactions.',
     keyRisk: lowSample
       ? 'Baseline trade count is under 30; changing rules based on a tiny sample risks curve-fitting.'
       : 'Relaxing a rule that helped in another market regime can increase drawdowns later.',
@@ -380,6 +419,7 @@ export function buildRuleEffectivenessConclusion(
       restrictive.length > 0
         ? `Clone your strategy into a new version, adjust only ${restrictive[0].ruleLabel}, and validate in Compare & WF (Out-of-Sample).`
         : 'Keep your current rule set intact and verify durability in Compare & WF.',
+    finalDecision: 'WAIT',
     confidence: lowSample ? 'LOW' : 'MODERATE',
     confidenceReason: `Baseline had ${baseTrades} trade(s) across ${report.rows.length} isolated ablations.`,
     dataStatusNote: lowSample ? 'Small baseline sample (<30 trades): treat rule rankings cautiously.' : null,
@@ -414,9 +454,11 @@ export function buildPaperTradingLabConclusion(input: {
       meaning:
         'Forward paper testing checks whether real-time execution matches your historical backtest assumptions.',
       keyPositive: 'Strictly advisory simulation — zero automatic brokerage execution.',
+      contradiction: 'Zero forward paper executions exist yet to verify real-time strategy behaviour.',
       keyRisk: 'Skipping forward paper validation hides execution friction and psychological hesitation.',
       nextAction:
         'Click Evaluate Verified Bars to test armed strategies against the latest verified candles.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: '0 forward paper trades recorded.',
     };
@@ -455,11 +497,15 @@ export function buildPaperTradingLabConclusion(input: {
     keyPositive: ruleAuditPassed
       ? 'Every recorded paper position satisfied all configured strategy entry rules.'
       : 'All-Rules audit flags make any rule deviations immediately visible.',
+    contradiction: smallSample
+      ? `Forward sample is only ${closedTrades.length} closed trade(s); statistical variance remains wide.`
+      : 'Simulated paper fills exclude external MT5 broker slippage or overnight swaps.',
     keyRisk: smallSample
       ? `Only ${closedTrades.length} closed paper trade(s) — continue forward testing before judging parity with historical backtests.`
       : 'Real spreads around news spikes can exceed fixed backtest assumptions.',
     nextAction:
       'Keep evaluating new verified candles and log completed paper trades into the Research Journal.',
+    finalDecision: 'WAIT',
     confidence: closedTrades.length >= 30 ? 'HIGH' : closedTrades.length >= 10 ? 'MODERATE' : 'LOW',
     confidenceReason: `Based on ${closedTrades.length} closed forward paper trade(s).`,
   };
@@ -485,9 +531,11 @@ export function buildStrategyAnalyticsConclusion(
       meaning:
         'Performance analytics translates trade lists into risk, drawdown, session, and directional insights.',
       keyPositive: 'All metrics reconcile strictly from completed qualifying trades only.',
+      contradiction: 'No backtest or paper metrics dataset is currently loaded.',
       keyRisk:
         'Evaluating a strategy by single-trade anecdotes instead of full stats hides drawdown risk.',
       nextAction: 'Go to Backtest and execute a chronological run.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'No performance dataset loaded.',
     };
@@ -523,11 +571,15 @@ export function buildStrategyAnalyticsConclusion(
       metrics.profitFactor !== null && metrics.profitFactor >= 1.3
         ? `Profit Factor of ${metrics.profitFactor.toFixed(2)} means gross profits comfortably outweigh gross losses.`
         : `Every figure reconciles transparently against the exact ${totalTrades} completed trade(s).`,
+    contradiction: smallSample
+      ? `Statistics are built from only ${totalTrades} closed trade(s) (<30 minimum).`
+      : `Max losing streak reached ${metrics.maxConsecutiveLosses} trade(s) (${fmtR(-Math.abs(metrics.maxDrawdownR))} drawdown).`,
     keyRisk: smallSample
       ? 'Sample size is below the 30-trade threshold; metrics can swing materially on the next few trades.'
       : `Max losing streak reached ${metrics.maxConsecutiveLosses} trade(s) (${fmtR(-Math.abs(metrics.maxDrawdownR))} drawdown).`,
     nextAction:
       'Read the interpretation directly below each of the 7 charts to see which sessions, directions, and months drive returns.',
+    finalDecision: 'WAIT',
     confidence: totalTrades >= 50 ? 'HIGH' : totalTrades >= 30 ? 'MODERATE' : 'LOW',
     confidenceReason: `${totalTrades} completed trades evaluated.`,
     dataStatusNote: smallSample ? 'Statistical reliability warning: fewer than 30 trades.' : null,
@@ -701,8 +753,10 @@ export function buildWaitAuditConclusion(
       detected: '0 audited WAIT checkpoints.',
       meaning: 'Measuring post-WAIT outcomes reveals whether patience is paying off.',
       keyPositive: 'Separates disciplined avoidance from overly rigid filtering.',
+      contradiction: 'No WAIT audit checkpoints have been evaluated yet.',
       keyRisk: 'Lowering rules blindly without auditing WAIT outcomes adds bad trades.',
       nextAction: 'Run a Backtest and inspect WAIT checkpoints here.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'No WAIT audit records available.',
     };
@@ -728,10 +782,12 @@ export function buildWaitAuditConclusion(
     detected: `Audited ${audit.totalWaitEvaluated} WAIT checkpoint(s) over ${audit.horizonBars} bars: ${audit.correctlyAvoidedCount} avoided losses, ${audit.missedValidCount} missed targets, ${audit.neverConfirmedCount} never confirmed, ${audit.invalidatedSetupCount} invalidated.`,
     meaning: audit.filterQualityNote,
     keyPositive: `${audit.correctlyAvoidedCount} potential losing setups were skipped cleanly.`,
+    contradiction: `${audit.missedValidCount} valid opportunity(ies) later hit target while the strategy stayed in WAIT.`,
     keyRisk: `${audit.missedValidCount} valid opportunity(ies) reached target while the strategy stayed on the sidelines.`,
     nextAction: missedHigh
       ? 'Test relaxing the top rejection factor in Rule Effectiveness rather than removing multiple rules at once.'
       : 'Keep current confirmation filters intact — patience is protecting equity.',
+    finalDecision: 'WAIT',
     confidence: audit.totalWaitEvaluated >= 20 ? 'HIGH' : 'MODERATE',
     confidenceReason: `Audited ${audit.totalWaitEvaluated} deduplicated WAIT checkpoints over forward bars.`,
   };
@@ -751,10 +807,12 @@ export function buildResearchJournalConclusion(
       detected: '0 journal entries stored.',
       meaning: 'Written experiment notes explain why a rule version was kept or retired.',
       keyPositive: 'Supports screenshots and full JSON backup export.',
+      contradiction: 'Zero written research notes exist yet to document past experiments.',
       keyRisk:
         'Changing strategy settings without notes leads to circular tweaking and overfitting.',
       nextAction:
         'Log your first experiment takeaway or promote a trade from Backtest / WAIT Audit.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'Empty journal.',
     };
@@ -775,12 +833,17 @@ export function buildResearchJournalConclusion(
     meaning:
       'Reviewing documented lessons before editing strategy parameters prevents emotional over-optimization.',
     keyPositive: `${withLesson} structured takeaway(s) recorded to guide future versions.`,
+    contradiction:
+      entries.length - withLesson > 0
+        ? `${entries.length - withLesson} logged journal entry(ies) do not include a written lesson yet.`
+        : 'Qualitative journal observations must still pair with quantitative out-of-sample statistics.',
     keyRisk:
       entries.length - withLesson > 0
         ? `${entries.length - withLesson} entry(ies) lack a written lesson learned.`
         : 'Remember to export a JSON backup periodically so browser clears never erase your journal.',
     nextAction:
       'Summarize recurring entry or exit mistakes across your latest notes before cloning your next strategy version.',
+    finalDecision: 'WAIT',
     confidence: 'HIGH',
     confidenceReason: 'Direct audit of your saved journal records.',
   };
@@ -802,9 +865,11 @@ export function buildComparisonAndOosConclusion(
         'Out-of-sample testing is the strongest safeguard against fooling yourself with curve-fitted rules.',
       keyPositive:
         'Tests every selected version over the exact same historical dates and ECN costs.',
+      contradiction: 'Walk-forward / out-of-sample comparison has not been executed yet.',
       keyRisk: 'Judging a strategy solely on in-sample backtests often fails when markets shift.',
       nextAction:
         'Pick your baseline and modified versions above and click Run Comparison & Walk-Forward.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: 'No comparison report generated.',
     };
@@ -852,6 +917,11 @@ export function buildComparisonAndOosConclusion(
     meaning:
       'A trustworthy strategy should stay reasonably consistent between in-sample development bars and unseen out-of-sample bars rather than collapsing on new data.',
     keyPositive: `All ${report.rows.length} version(s) were benchmarked fairly on identical verified candles and execution costs.`,
+    contradiction: overfitFlag
+      ? `In-sample expectancy (${fmtR(leader.inSampleMetrics.expectancyR)}) collapsed to ${fmtR(leader.outOfSampleMetrics.expectancyR)} out-of-sample.`
+      : lowOosSample
+        ? `Only ${oosTrades} out-of-sample trade(s) captured (<15 minimum), leaving edge unconfirmed.`
+        : 'Walk-forward history remains backward-looking and requires live forward paper validation.',
     keyRisk: overfitFlag
       ? 'Promoting an in-sample winner that fails out-of-sample usually results in immediate live drawdowns.'
       : lowOosSample
@@ -861,6 +931,7 @@ export function buildComparisonAndOosConclusion(
       oosPositive && !overfitFlag
         ? `Promote ${leader.strategy.name} (${leader.strategy.version}) to Paper Desk for live forward validation.`
         : 'Simplify rules to reduce curve-fitting, run Deep Fetch (500 Bars), and re-test out-of-sample.',
+    finalDecision: 'WAIT',
     confidence: oosTrades >= 30 && !overfitFlag ? 'HIGH' : oosTrades >= 15 ? 'MODERATE' : 'LOW',
     confidenceReason: `Leader recorded ${oosTrades} out-of-sample trade(s) across ${report.walkForwardFoldCount} walk-forward folds.`,
     dataStatusNote: lowOosSample

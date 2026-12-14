@@ -713,6 +713,8 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
     manualLevelsVersion,
     newsDataVersion,
     recentCandles: primaryCandles.slice(-6),
+    h1Candles: h1Candles.slice(-60),
+    m15Candles: m15Candles.slice(-60),
   });
 
   // Legacy fallback (also evaluated for Shadow Comparison & Rollback)
@@ -1157,9 +1159,9 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
     Math.abs(price - primaryResistance) > 0.85 * atrH4;
 
   let primaryDecision: FinalDecisionType =
-    tradeIdea.recommendation === 'BUY'
+    tradeSetup.decision === 'BUY_CONDITIONAL'
       ? 'BUY'
-      : tradeIdea.recommendation === 'SELL'
+      : tradeSetup.decision === 'SELL_CONDITIONAL'
         ? 'SELL'
         : 'WAIT_NO_TRADE';
 
@@ -1173,29 +1175,50 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
     Math.abs(price - h1Sup) <= 0.65 * atrH4 ||
     Math.abs(price - h1Res) <= 0.65 * atrH4;
 
-  const isBearishSetup = primaryDecision === 'SELL' || (primaryDecision === 'WAIT_NO_TRADE' && h4Bias === 'BEARISH');
-  const slForOutlook = tradeIdea.stopLoss;
-  const riskDist = Math.max(Math.abs(price - slForOutlook), 1e-6);
+  const isBearishSetup =
+    primaryDecision === 'SELL' ||
+    (primaryDecision === 'WAIT_NO_TRADE' && tradeSetup.preferredDirection === 'BEARISH') ||
+    (primaryDecision === 'WAIT_NO_TRADE' && tradeSetup.preferredDirection === 'NEUTRAL' && h4Bias === 'BEARISH');
+  const activeTradeScenario = isBearishSetup ? tradeSetup.bearishScenario : tradeSetup.bullishScenario;
+  const entryReferencePrice = Number(
+    (
+      activeTradeScenario.entryReferencePrice ||
+      (tradeIdea.entryZoneMin + tradeIdea.entryZoneMax) / 2 ||
+      price
+    ).toFixed(dp)
+  );
+  const slForOutlook = activeTradeScenario.stopLoss ?? tradeIdea.stopLoss;
+  const invForOutlook = activeTradeScenario.invalidationLevel ?? slForOutlook;
+  const riskDist = Math.max(Math.abs(entryReferencePrice - slForOutlook), 1e-6);
 
-  const tp1 = tradeIdea.tp1;
-  const tp2 = tradeIdea.tp2;
-  const tp3 = isBearishSetup
-    ? Math.max(0.01, Math.min(tp2 - 1.15 * atrH4, nextSupport - 1.0 * atrH4))
-    : Math.max(tp2 + 1.15 * atrH4, nextResistance + 1.0 * atrH4);
+  const tp1 = activeTradeScenario.tp1 ?? tradeIdea.tp1;
+  const tp2 = activeTradeScenario.tp2 ?? tradeIdea.tp2;
+  const tp3 =
+    activeTradeScenario.tp3 ??
+    (isBearishSetup
+      ? Math.max(0.01, Math.min(tp2 - 1.15 * atrH4, nextSupport - 1.0 * atrH4))
+      : Math.max(tp2 + 1.15 * atrH4, nextResistance + 1.0 * atrH4));
 
-  const rawRr1 = Math.abs(tp1 - price) / riskDist;
-  const rawRr2 = Math.abs(tp2 - price) / riskDist;
-  const rawRr3 = Math.abs(tp3 - price) / riskDist;
+  const rr1 = riskDist > 1e-6 ? Number((Math.abs(tp1 - entryReferencePrice) / riskDist).toFixed(2)) : 0;
+  const rr2 = riskDist > 1e-6 ? Number((Math.abs(tp2 - entryReferencePrice) / riskDist).toFixed(2)) : 0;
+  const rr3 = riskDist > 1e-6 ? Number((Math.abs(tp3 - entryReferencePrice) / riskDist).toFixed(2)) : 0;
 
-  const rr1 = clamp(rawRr1, 0.8, 12);
-  const rr2 = clamp(rawRr2, 1.2, 16);
-  const rr3 = clamp(rawRr3, 1.8, 22);
+  const spotSlRisk = isBearishSetup ? slForOutlook - price : price - slForOutlook;
+  const spotInvRisk = isBearishSetup ? invForOutlook - price : price - invForOutlook;
+  const spotTp1Reward = isBearishSetup ? price - tp1 : tp1 - price;
+  const rr1FromCurrentSpot =
+    spotSlRisk > 1e-6 && spotTp1Reward > 0 ? Number((spotTp1Reward / spotSlRisk).toFixed(2)) : null;
+  const rr1ToInvalidationFromSpot =
+    spotInvRisk > 1e-6 && spotTp1Reward > 0 ? Number((spotTp1Reward / spotInvRisk).toFixed(2)) : null;
 
   const conditions: ConfluenceConditionItem[] = [
     {
       label: `${primaryTimeframe} Primary Structure Direction Aligned`,
-      met: h4Bias !== 'NEUTRAL',
-      detail: `${primaryTimeframe} regime: ${structure.label}`,
+      met:
+        marketStructure.regime !== 'RANGING' &&
+        marketStructure.regime !== 'TRANSITIONAL' &&
+        h4Bias !== 'NEUTRAL',
+      detail: `${primaryTimeframe} regime: ${marketStructure.summaryLabel ?? structure.label}`,
     },
     {
       label: 'H1 Intermediate Flow Aligned',
@@ -1206,15 +1229,22 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
     },
     {
       label: 'M15 Entry Confirmation Pattern Present',
-      met: hasM15Confirmation,
-      detail: hasTrueM15
-        ? confirmationsM15[0]?.patternName ?? 'No confirmed M15 reversal/impulse pattern near zone'
-        : 'M15 candles not loaded — entry confirmation unverified',
+      met:
+        tradeSetup.confluence.checks.find((c) => c.id === 'ENTRY_CONFIRMATION')?.status === 'PASSED',
+      detail:
+        tradeSetup.confluence.checks.find((c) => c.id === 'ENTRY_CONFIRMATION')?.detail ??
+        (hasTrueM15
+          ? confirmationsM15[0]?.patternName ?? 'No confirmed M15 reversal/impulse pattern near zone'
+          : 'M15 candles not loaded — entry confirmation unverified'),
     },
     {
       label: `Price Proximity to ${primaryTimeframe}/H1 S&R Zone (<= 0.65x ATR)`,
-      met: nearZone,
-      detail: nearZone ? 'Within institutional zone tolerance.' : 'Price mid-range away from primary S&R.',
+      met:
+        tradeSetup.confluence.checks.find((c) => c.id === 'SR_POSITIONING')?.status === 'PASSED' ||
+        (nearZone && !activeTradeScenario.obstructingZoneWarning),
+      detail:
+        activeTradeScenario.obstructingZoneWarning ??
+        (nearZone ? 'Within institutional zone tolerance.' : 'Price mid-range away from primary S&R.'),
     },
     {
       label: 'Breakout / No-False-Breakout Filter Cleared',
@@ -1223,7 +1253,7 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
     },
     {
       label: `${primaryTimeframe} EMA 20 / EMA 50 Trend Slope Supportive`,
-      met: slopeSupportive,
+      met: slopeSupportive && indicatorReadiness.emaAlignmentConfirmed,
       detail: emaFilter.h4Observation,
     },
     {
@@ -1231,13 +1261,16 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
       met: !isExtendedMoveWithoutRetest && rr1 >= 1.5,
       detail: isExtendedMoveWithoutRetest
         ? `Overextended > 1.65x ${primaryTimeframe} ATR from EMA20 — Do Not Chase.`
-        : `Projected TP1 R:R is 1:${rr1.toFixed(2)}.`,
+        : `Projected TP1 R:R is ${rr1.toFixed(2)}R from entry ${formatRawPrice(entryReferencePrice, dp)}.`,
     },
   ];
 
   const metCount = conditions.filter((c) => c.met).length;
   const setupStrength: SetupStrength =
-    metCount >= 6 && (primaryDecision === 'BUY' || primaryDecision === 'SELL') && isDataReliable
+    metCount >= 6 &&
+    (primaryDecision === 'BUY' || primaryDecision === 'SELL') &&
+    isDataReliable &&
+    indicatorReadiness.emaAlignmentConfirmed
       ? 'STRONG'
       : metCount >= 4 && isDataReliable
         ? 'MODERATE'
@@ -1269,10 +1302,10 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
       : isExtendedMoveWithoutRetest
         ? `Price is stretched > 1.65x ${primaryTimeframe} ATR from EMA 20 and > 0.85x ATR from both structural boundaries. Do-Not-Chase filter overrides entries to WAIT.`
         : primaryDecision === 'BUY'
-          ? `Confluence (${metCount}/7) validates a structured LONG setup aligned with ${primaryTimeframe}/H1 bullish structure and contextual confirmation.`
+          ? `Confluence (${metCount}/7) validates a structured LONG setup aligned with ${primaryTimeframe}/H1 bullish structure and closed M15 confirmation.`
           : primaryDecision === 'SELL'
-            ? `Confluence (${metCount}/7) validates a structured SHORT setup aligned with ${primaryTimeframe}/H1 bearish supply and confirmation.`
-            : `Only ${metCount}/7 institutional confluence gates are met (${breakoutVerdict}). Discipline favors waiting for price to reach a ${primaryTimeframe}/H1 liquidity zone.${h4NoticeSentence}`,
+            ? `Confluence (${metCount}/7) validates a structured SHORT setup aligned with ${primaryTimeframe}/H1 bearish supply and closed M15 confirmation.`
+            : `${tradeSetup.decisionRationale}${h4NoticeSentence}`,
     setupStrength,
     confluenceScore: metCount,
     confluenceTotal: 7,
@@ -1285,8 +1318,9 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
       : `Do-Not-Chase filter clear: price remains within acceptable structural distance of ${primaryTimeframe} EMA20 / S&R zones.`,
     preferredScenario: isBearishSetup ? bearishScenario.thenExpectation : bullishScenario.thenExpectation,
     alternativeScenario: isBearishSetup ? bullishScenario.thenExpectation : bearishScenario.thenExpectation,
-    entryZoneMin: tradeIdea.entryZoneMin,
-    entryZoneMax: tradeIdea.entryZoneMax,
+    entryZoneMin: activeTradeScenario.entryZoneMin ?? tradeIdea.entryZoneMin,
+    entryZoneMax: activeTradeScenario.entryZoneMax ?? tradeIdea.entryZoneMax,
+    entryReferencePrice,
     stopLoss: slForOutlook,
     tp1,
     tp2,
@@ -1294,8 +1328,11 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
     rr1,
     rr2,
     rr3,
-    m15ConfirmationTrigger: tradeIdea.confirmationTrigger,
-    invalidationCondition: tradeIdea.invalidation,
+    rr1FromCurrentSpot,
+    rr1ToInvalidationFromSpot,
+    invalidationLevel: invForOutlook,
+    m15ConfirmationTrigger: activeTradeScenario.confirmationRequired ?? tradeIdea.confirmationTrigger,
+    invalidationCondition: activeTradeScenario.invalidationReason ?? tradeIdea.invalidation,
     scenarioA: {
       label: 'Scenario A — Bullish Plan',
       bias: 'BULLISH',
@@ -1316,10 +1353,10 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
     },
     finalInstructionOneSentence:
       primaryDecision === 'BUY'
-        ? `Prepare a disciplined manual LONG entry inside ${formatRawPrice(tradeIdea.entryZoneMin, dp)}–${formatRawPrice(tradeIdea.entryZoneMax, dp)} with SL at ${formatRawPrice(slForOutlook, dp)} targeting ${formatRawPrice(tp1, dp)} (1:${rr1.toFixed(1)} R:R).`
+        ? `Prepare a disciplined manual LONG entry inside ${formatRawPrice(activeTradeScenario.entryZoneMin, dp)}–${formatRawPrice(activeTradeScenario.entryZoneMax, dp)} (Calc Entry ${formatRawPrice(entryReferencePrice, dp)}) with SL at ${formatRawPrice(slForOutlook, dp)} targeting ${formatRawPrice(tp1, dp)} (${rr1.toFixed(2)}R).`
         : primaryDecision === 'SELL'
-          ? `Prepare a disciplined manual SHORT entry inside ${formatRawPrice(tradeIdea.entryZoneMin, dp)}–${formatRawPrice(tradeIdea.entryZoneMax, dp)} with SL at ${formatRawPrice(slForOutlook, dp)} targeting ${formatRawPrice(tp1, dp)} (1:${rr1.toFixed(1)} R:R).`
-          : `Stand aside and monitor ${formatRawPrice(nearerIsRes ? primaryResistance : primarySupport, dp)} (${primaryTimeframe}) until confirmation closes.`,
+          ? `Prepare a disciplined manual SHORT entry inside ${formatRawPrice(activeTradeScenario.entryZoneMin, dp)}–${formatRawPrice(activeTradeScenario.entryZoneMax, dp)} (Calc Entry ${formatRawPrice(entryReferencePrice, dp)}) with SL at ${formatRawPrice(slForOutlook, dp)} targeting ${formatRawPrice(tp1, dp)} (${rr1.toFixed(2)}R).`
+          : `Stand aside (WAIT) and monitor ${formatRawPrice(nearerIsRes ? primaryResistance : primarySupport, dp)} (${primaryTimeframe}) until closed confirmation triggers.`,
   };
 
   // Surveillance Repair: Extract REAL monitored analytical entry zones from verified historical Module 2 auto zones

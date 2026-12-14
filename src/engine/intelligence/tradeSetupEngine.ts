@@ -25,6 +25,7 @@ import {
   type LiquidityAnalysis,
   type MarketStructureAnalysis,
   type MultiTimeframeAnalysis,
+  type NewsCalendarStatus,
   type NewsExecutionPosture,
   type NewsRiskAssessment,
   type NewsRiskRegime,
@@ -66,6 +67,9 @@ export interface TradeSetupEngineInput {
   readonly newsDataVersion?: string;
   /** Optional strictly causal recent closed candles from the active timeframe for H4/H1 entry confirmation when M15 is unloaded. */
   readonly recentCandles?: ReadonlyArray<CandleStick>;
+  /** Optional M15 and H1 candle series for lower-timeframe close confirmation and intermediate S&R obstruction checks. */
+  readonly h1Candles?: ReadonlyArray<CandleStick>;
+  readonly m15Candles?: ReadonlyArray<CandleStick>;
   /** Calibration mode: default 'CALIBRATED'; 'BASELINE' replays pre-calibration strict rules for backtest comparison. */
   readonly calibrationMode?: 'CALIBRATED' | 'BASELINE';
 }
@@ -165,6 +169,10 @@ function assessNewsRisk(
     return Object.freeze({
       hasVerifiedData: false,
       newsUnavailableBanner: true,
+      calendarStatus: 'UNAVAILABLE',
+      hasStructuredCalendar: false,
+      calendarStatusMessage:
+        'CALENDAR & NEWS DATA UNAVAILABLE: Neither a structured economic calendar nor macro news RSS headlines are loaded. Event risk has NOT been verified.',
       filteredOutCount: 0,
       freshnessLabel: 'NEWS DATA UNAVAILABLE — no verified economic or gold headlines loaded',
       riskLevel: 'LOW',
@@ -172,7 +180,7 @@ function assessNewsRisk(
       regimeLabel: formatNewsRegimeLabel('NORMAL'),
       executionPosture: 'PROCEED_NORMAL' as NewsExecutionPosture,
       executionGuidance:
-        'Macro wire feed unavailable — verify upcoming US CPI, FOMC, and NFP calendar times manually before executing.',
+        'Structured economic calendar and RSS wire unavailable — verify upcoming US CPI, FOMC, and NFP release times manually before executing.',
       underlyingTechnicalDecision: null,
       vetoApplied: false,
       vetoReason: null,
@@ -181,7 +189,7 @@ function assessNewsRisk(
       breakingNews: Object.freeze([]),
       generalCommentary: Object.freeze([]),
       goldImpactSummary:
-        'NEWS DATA UNAVAILABLE: No verified economic releases or gold-relevant macro headlines are currently loaded. Verify upcoming US CPI, FOMC, NFP, and Treasury events on an institutional calendar before placing trades.',
+        'NEWS & CALENDAR DATA UNAVAILABLE: No verified economic releases or gold-relevant macro headlines are currently loaded. Event risk has NOT been verified — check an institutional calendar before placing trades.',
       disclaimer:
         'News assessment strictly reflects verified RSS/calendar items that pass the XAU/USD macro relevance filter. Unrelated lifestyle/personal-finance stories are excluded and unverified events are never fabricated.',
     });
@@ -238,6 +246,10 @@ function assessNewsRisk(
     return Object.freeze({
       hasVerifiedData: false,
       newsUnavailableBanner: true,
+      calendarStatus: 'UNAVAILABLE',
+      hasStructuredCalendar: false,
+      calendarStatusMessage:
+        'CALENDAR & MACRO WIRE UNAVAILABLE: Filtered out unrelated articles; structured economic calendar data is absent and event risk has NOT been verified.',
       filteredOutCount,
       freshnessLabel: `NEWS DATA UNAVAILABLE (${filteredOutCount} irrelevant wire item(s) filtered out)`,
       riskLevel: 'LOW',
@@ -245,7 +257,7 @@ function assessNewsRisk(
       regimeLabel: formatNewsRegimeLabel('NORMAL'),
       executionPosture: 'PROCEED_NORMAL' as NewsExecutionPosture,
       executionGuidance:
-        'No relevant gold/macro events in feed — verify institutional calendar manually before execution.',
+        'No relevant gold/macro events or structured calendar data loaded — verify institutional economic calendar manually before execution.',
       underlyingTechnicalDecision: null,
       vetoApplied: false,
       vetoReason: null,
@@ -253,7 +265,7 @@ function assessNewsRisk(
       releasedData: Object.freeze([]),
       breakingNews: Object.freeze([]),
       generalCommentary: Object.freeze([]),
-      goldImpactSummary: `NEWS DATA UNAVAILABLE: ${filteredOutCount} wire headline(s) were rejected as unrelated to XAU/USD, USD, Fed policy, inflation, yields, or macro risk. Check an institutional economic calendar independently.`,
+      goldImpactSummary: `NEWS & CALENDAR UNAVAILABLE: ${filteredOutCount} wire headline(s) were rejected as unrelated to XAU/USD, USD, Fed policy, inflation, yields, or macro risk, and no structured calendar is attached. Event risk has NOT been verified.`,
       disclaimer:
         'Irrelevant consumer/lifestyle headlines are automatically filtered out. No fabricated macro events are shown.',
     });
@@ -315,6 +327,14 @@ function assessNewsRisk(
     ? `Latest verified macro item: ${topItems[0].source} (${topItems[0].publishedAt})${filteredOutCount > 0 ? ` · ${filteredOutCount} irrelevant filtered` : ''}`
     : `Verified feed active (${totalRelevant} relevant item(s))`;
 
+  const hasStructuredCalendar = scheduledEvents.length > 0 || releasedData.length > 0;
+  const calendarStatus: NewsCalendarStatus = hasStructuredCalendar
+    ? 'VERIFIED_CALENDAR'
+    : 'RSS_ONLY_UNVERIFIED_CALENDAR';
+  const calendarStatusMessage = hasStructuredCalendar
+    ? `Structured economic calendar releases loaded (${scheduledEvents.length} scheduled, ${releasedData.length} released).`
+    : 'RSS headlines only: structured economic calendar data is unavailable, so scheduled high-impact event risk has NOT been fully verified.';
+
   const goldImpactSummary =
     regime === 'ACTIVE_RESTRICTION'
       ? `Active event trading restriction: ${highBreaking.length} breaking shock wire(s) / ${highScheduled.length} imminent high-impact event(s). Top catalyst: "${topItems[0]?.title ?? 'Macro catalyst'}". Temporarily avoid new execution while preserving technical structure.`
@@ -322,11 +342,16 @@ function assessNewsRisk(
         ? `High-impact scheduled catalyst approaching (${highScheduled.length} event(s), e.g., "${highScheduled[0]?.title ?? topItems[0]?.title ?? 'Macro release'}"). Technical setups remain valid — reduce position exposure and tighten confirmation.`
         : regime === 'ELEVATED_VOLATILITY'
           ? `Elevated volatility backdrop (${highReleased.length} released high-impact data, ${highBreaking.length} breaking wire, ${mediumCount} medium catalysts). Technical setups remain valid with spread/whipsaw caution.`
-          : `Normal macro news conditions across ${totalRelevant} verified gold/USD item(s) (${generalCommentary.length} commentary); no imminent high-impact FOMC/CPI/NFP restriction detected.`;
+          : hasStructuredCalendar
+            ? `Normal macro news conditions across ${totalRelevant} verified gold/USD item(s); no imminent high-impact FOMC/CPI/NFP restriction detected.`
+            : `RSS Headlines Only (${totalRelevant} gold/USD headline(s), ${generalCommentary.length} commentary): structured economic calendar unavailable — check scheduled FOMC/CPI/NFP times externally.`;
 
   return Object.freeze({
     hasVerifiedData: true,
     newsUnavailableBanner: false,
+    calendarStatus,
+    hasStructuredCalendar,
+    calendarStatusMessage,
     filteredOutCount,
     freshnessLabel,
     riskLevel,
@@ -365,29 +390,53 @@ function getSetupExpiryMs(timeframe: TimeframeCode): number {
 }
 
 /**
- * Strictly causal closed-candle price-action confirmation check for active timeframe (H4/H1/D1)
- * when M15 candles are not loaded. Inspects only completed candles (`isComplete !== false`).
+ * Strictly causal closed-candle price-action confirmation check.
+ * Prioritizes closed M15 candles (`isComplete !== false`) for retest / failed reclaim / displacement,
+ * clearly distinguishes forming bars from completed bars, and never confirms solely on a liquidity sweep.
  */
 function evaluateClosedBarEntryConfirmation(params: {
   direction: 'BUY' | 'SELL';
   recentCandles?: ReadonlyArray<CandleStick>;
+  m15Candles?: ReadonlyArray<CandleStick>;
+  m15Status?: 'CONFIRMED' | 'DEVELOPING' | 'CONFLICTING' | 'UNLOADED';
   entryZoneMin: number;
   entryZoneMax: number;
   safeAtr: number;
   marketStructure: MarketStructureAnalysis;
-  liquidity: LiquidityAnalysis;
 }): { confirmed: boolean; detail: string } {
-  const { direction, recentCandles, entryZoneMin, entryZoneMax, safeAtr, marketStructure, liquidity } =
-    params;
+  const {
+    direction,
+    recentCandles,
+    m15Candles,
+    m15Status,
+    entryZoneMin,
+    entryZoneMax,
+    safeAtr,
+    marketStructure,
+  } = params;
   const isBuy = direction === 'BUY';
-  const confirmedBars = Array.isArray(recentCandles)
-    ? recentCandles.filter((c) => c && c.isComplete !== false && Number.isFinite(c.close))
-    : [];
 
-  const lastBar = confirmedBars[confirmedBars.length - 1] ?? null;
-  const prevBar = confirmedBars[confirmedBars.length - 2] ?? null;
+  const evalBars = (
+    bars: ReadonlyArray<CandleStick> | undefined,
+    tfLabel: string,
+    zoneTol: number
+  ): { confirmed: boolean; detail: string } => {
+    const raw = Array.isArray(bars) ? bars : [];
+    const lastRaw = raw[raw.length - 1] ?? null;
+    const formingPresent = Boolean(lastRaw && lastRaw.isComplete === false);
+    const confirmedBars = raw.filter((c) => c && c.isComplete !== false && Number.isFinite(c.close));
+    const lastBar = confirmedBars[confirmedBars.length - 1] ?? null;
+    const prevBar = confirmedBars[confirmedBars.length - 2] ?? null;
 
-  if (lastBar) {
+    if (!lastBar) {
+      return {
+        confirmed: false,
+        detail: formingPresent
+          ? `Live ${tfLabel} bar is still forming (unclosed); waiting for candle close.`
+          : `No completed ${tfLabel} candles loaded.`,
+      };
+    }
+
     const range = Math.max(lastBar.high - lastBar.low, 1e-6);
     const body = Math.abs(lastBar.close - lastBar.open);
     const bodyRatio = body / range;
@@ -396,51 +445,128 @@ function evaluateClosedBarEntryConfirmation(params: {
     const closePos = (lastBar.close - lastBar.low) / range;
 
     if (isBuy) {
-      const touchedZone = lastBar.low <= entryZoneMax + safeAtr * 0.45 && lastBar.close >= entryZoneMin - safeAtr * 0.15;
-      const bullishRejection = touchedZone && lowerWick / range >= 0.35 && closePos >= 0.55;
-      const bullishEngulfOrDisplace =
+      const touchedZone =
+        lastBar.low <= entryZoneMax + zoneTol && lastBar.close >= entryZoneMin - safeAtr * 0.25;
+      const bullishRejection = touchedZone && lowerWick / range >= 0.32 && closePos >= 0.52;
+      const bullishFailedBreakdownReclaim =
+        prevBar !== null &&
+        prevBar.low < entryZoneMin &&
+        lastBar.close > prevBar.high &&
+        lastBar.close >= entryZoneMin;
+      const bullishDisplace =
         lastBar.close > lastBar.open &&
         bodyRatio >= 0.42 &&
         closePos >= 0.6 &&
         (!prevBar || lastBar.close > (prevBar.open + prevBar.close) / 2);
 
+      if (bullishFailedBreakdownReclaim) {
+        return {
+          confirmed: true,
+          detail: `Completed ${tfLabel} candle reclaimed zone after failed breakdown (closed ${lastBar.close.toFixed(2)} above prior bar high).`,
+        };
+      }
       if (bullishRejection) {
         return {
           confirmed: true,
-          detail: `Closed ${marketStructure.timeframe} bullish rejection candle defended demand zone (lower wick ${Math.round((lowerWick / range) * 100)}%, close in upper ${Math.round(closePos * 100)}%).`,
+          detail: `Completed ${tfLabel} bullish rejection bar defended demand zone (lower wick ${Math.round((lowerWick / range) * 100)}%, close ${Math.round(closePos * 100)}%).`,
         };
       }
-      if (bullishEngulfOrDisplace && lastBar.close >= entryZoneMin) {
+      if (bullishDisplace && lastBar.close >= entryZoneMin) {
         return {
           confirmed: true,
-          detail: `Closed ${marketStructure.timeframe} bullish displacement bar (body ${Math.round(bodyRatio * 100)}% of range) holding above support zone.`,
+          detail: `Completed ${tfLabel} bullish displacement close (body ${Math.round(bodyRatio * 100)}% of range) holding above support.`,
         };
       }
     } else {
-      const touchedZone = lastBar.high >= entryZoneMin - safeAtr * 0.45 && lastBar.close <= entryZoneMax + safeAtr * 0.15;
-      const bearishRejection = touchedZone && upperWick / range >= 0.35 && closePos <= 0.45;
-      const bearishEngulfOrDisplace =
+      const touchedZone =
+        lastBar.high >= entryZoneMin - zoneTol && lastBar.close <= entryZoneMax + safeAtr * 0.25;
+      const bearishRejection = touchedZone && upperWick / range >= 0.32 && closePos <= 0.48;
+      const bearishFailedReclaim =
+        prevBar !== null &&
+        prevBar.high > entryZoneMin &&
+        lastBar.close < prevBar.low &&
+        lastBar.close <= entryZoneMax + safeAtr * 0.25;
+      const bearishDisplace =
         lastBar.close < lastBar.open &&
         bodyRatio >= 0.42 &&
         closePos <= 0.4 &&
         (!prevBar || lastBar.close < (prevBar.open + prevBar.close) / 2);
 
+      if (bearishFailedReclaim) {
+        return {
+          confirmed: true,
+          detail: `Completed ${tfLabel} candle confirmed failed reclaim/retest (closed ${lastBar.close.toFixed(2)} below prior bar low).`,
+        };
+      }
       if (bearishRejection) {
         return {
           confirmed: true,
-          detail: `Closed ${marketStructure.timeframe} bearish rejection candle defended supply zone (upper wick ${Math.round((upperWick / range) * 100)}%, close in lower ${Math.round((1 - closePos) * 100)}%).`,
+          detail: `Completed ${tfLabel} bearish rejection bar defended supply zone (upper wick ${Math.round((upperWick / range) * 100)}%, close in lower ${Math.round((1 - closePos) * 100)}%).`,
         };
       }
-      if (bearishEngulfOrDisplace && lastBar.close <= entryZoneMax) {
+      if (bearishDisplace && lastBar.close <= entryZoneMax) {
         return {
           confirmed: true,
-          detail: `Closed ${marketStructure.timeframe} bearish displacement bar (body ${Math.round(bodyRatio * 100)}% of range) holding below resistance zone.`,
+          detail: `Completed ${tfLabel} bearish displacement close (body ${Math.round(bodyRatio * 100)}% of range) holding below resistance.`,
         };
       }
     }
+
+    return {
+      confirmed: false,
+      detail: formingPresent
+        ? `Completed ${tfLabel} bars lack confirmed ${direction} rejection/retest (current live bar still forming — excluded from confirmation).`
+        : `Latest completed ${tfLabel} bar has not printed a confirmed ${direction} rejection, failed reclaim, or displacement close.`,
+    };
+  };
+
+  // If M15 series is supplied, require actual closed M15 price-action confirmation (never promote forming M15 bars)
+  if (Array.isArray(m15Candles) && m15Candles.length > 0) {
+    const m15Res = evalBars(m15Candles, 'M15', Math.max(safeAtr * 0.45, 2.0));
+    if (m15Status === 'CONFLICTING') {
+      return {
+        confirmed: false,
+        detail: `M15 closed structure conflicts with ${direction} setup — wait for M15 failed reclaim or BOS close.`,
+      };
+    }
+    if (m15Res.confirmed && m15Status === 'CONFIRMED') {
+      return { confirmed: true, detail: m15Res.detail };
+    }
+    if (m15Status === 'CONFIRMED') {
+      return {
+        confirmed: true,
+        detail: `M15 closed structural alignment confirmed ${direction}.`,
+      };
+    }
+    if (m15Res.confirmed) {
+      return { confirmed: true, detail: m15Res.detail };
+    }
+    return { confirmed: false, detail: m15Res.detail };
   }
 
-  // Fallback causal confirmation when recentCandles is omitted: recent closed structural BOS or liquidity sweep
+  // Honor MTF M15 summary status when raw M15 candles are omitted
+  if (m15Status === 'CONFIRMED') {
+    return {
+      confirmed: true,
+      detail: `M15 closed structure confirms ${direction} direction.`,
+    };
+  }
+  if (m15Status === 'DEVELOPING' || m15Status === 'CONFLICTING') {
+    return {
+      confirmed: false,
+      detail:
+        m15Status === 'CONFLICTING'
+          ? `M15 structure opposes ${direction} setup; wait for closed M15 CHoCH/retest alignment.`
+          : `M15 structure is neutral/developing — awaiting completed M15 ${direction} close or failed reclaim confirmation.`,
+    };
+  }
+
+  // Fallback when M15 is unloaded: inspect strictly closed primary bars or recent closed BOS (never an unfollowed sweep)
+  const primaryRes = evalBars(recentCandles, marketStructure.timeframe, safeAtr * 0.45);
+  if (primaryRes.confirmed) {
+    return { confirmed: true, detail: primaryRes.detail };
+  }
+
   const totalConfirmed = marketStructure.confirmedCandleCount;
   const latestEvt = marketStructure.latestEvent;
   const recentStructuralBreak =
@@ -451,27 +577,13 @@ function evaluateClosedBarEntryConfirmation(params: {
   if (recentStructuralBreak && latestEvt) {
     return {
       confirmed: true,
-      detail: `Recent closed ${marketStructure.timeframe} ${latestEvt.type.replace(/_/g, ' ')} (${totalConfirmed - 1 - latestEvt.candleIndex} bar(s) ago) confirms directional entry momentum.`,
-    };
-  }
-
-  const latestSweep = liquidity.sweepEvents[liquidity.sweepEvents.length - 1] ?? null;
-  const recentSweepConfirm =
-    latestSweep !== null &&
-    latestSweep.classification === 'CONFIRMED_SWEEP' &&
-    totalConfirmed - 1 - latestSweep.candleIndex <= 4 &&
-    ((isBuy && latestSweep.side === 'SSL') || (!isBuy && latestSweep.side === 'BSL'));
-
-  if (recentSweepConfirm && latestSweep) {
-    return {
-      confirmed: true,
-      detail: `Recent closed-bar ${latestSweep.kind} sweep & reclaim confirms ${direction} rejection at zone.`,
+      detail: `Recent closed ${marketStructure.timeframe} ${latestEvt.type.replace(/_/g, ' ')} (${totalConfirmed - 1 - latestEvt.candleIndex} bar(s) ago) confirms directional structure; load M15 for precision trigger.`,
     };
   }
 
   return {
     confirmed: false,
-    detail: `Awaiting closed ${marketStructure.timeframe} rejection/displacement candle or M15 alignment at zone.`,
+    detail: `Awaiting completed M15 closed-candle ${direction} rejection/reclaim/BOS confirmation at zone.`,
   };
 }
 
@@ -756,22 +868,78 @@ function buildDirectionalScenario(params: {
   const riskRewardTp2 = geometry.rr2 ?? Number((Math.abs(tp2 - entryReferencePrice) / slDistance).toFixed(2));
   const riskRewardTp3 = geometry.rr3;
 
-  // Distance & Extended/Late Guard
+  // Transparent R:R computed from current spot price vs both stopLoss and invalidationLevel
+  let riskRewardAtSpot: number | null = null;
+  let invalidationRiskRewardAtSpot: number | null = null;
+  if (Number.isFinite(currentPrice) && currentPrice > 0) {
+    const spotSlRisk = isBuy ? currentPrice - stopLoss : stopLoss - currentPrice;
+    const spotTp1Reward = isBuy ? tp1 - currentPrice : currentPrice - tp1;
+    if (spotSlRisk > 1e-6 && spotTp1Reward > 0) {
+      riskRewardAtSpot = Number((spotTp1Reward / spotSlRisk).toFixed(2));
+    }
+    const spotInvRisk = isBuy ? currentPrice - invalidationLevel : invalidationLevel - currentPrice;
+    if (spotInvRisk > 1e-6 && spotTp1Reward > 0) {
+      invalidationRiskRewardAtSpot = Number((spotTp1Reward / spotInvRisk).toFixed(2));
+    }
+  }
+
+  // Distance & Extended/Late Guard + H1/H4 Obstructing Zone Barrier Check
   const distFromEntryZone = isBuy
     ? Math.max(0, currentPrice - entryZoneMax)
     : Math.max(0, entryZoneMin - currentPrice);
-  const distToOpposingBarrier = isBuy
-    ? nearestRes
-      ? Math.max(0, nearestRes.zoneLow - currentPrice)
-      : Number.POSITIVE_INFINITY
-    : nearestSup
-      ? Math.max(0, currentPrice - nearestSup.zoneHigh)
-      : Number.POSITIVE_INFINITY;
+
+  const h1OpposingLevel =
+    h1Frame.status === 'LOADED'
+      ? isBuy
+        ? h1Frame.keyResistance
+        : h1Frame.keySupport
+      : null;
+
+  const opposingBarrierPrices = isBuy
+    ? [nearestRes?.zoneLow, h1OpposingLevel].filter(
+        (p): p is number => typeof p === 'number' && Number.isFinite(p) && p >= currentPrice - safeAtr * 0.05
+      )
+    : [nearestSup?.zoneHigh, h1OpposingLevel].filter(
+        (p): p is number => typeof p === 'number' && Number.isFinite(p) && p <= currentPrice + safeAtr * 0.05
+      );
+
+  const closestBarrierFromSpot = isBuy
+    ? opposingBarrierPrices.length > 0
+      ? Math.min(...opposingBarrierPrices)
+      : null
+    : opposingBarrierPrices.length > 0
+      ? Math.max(...opposingBarrierPrices)
+      : null;
+
+  const distToOpposingBarrier = closestBarrierFromSpot !== null
+    ? Math.max(0, isBuy ? closestBarrierFromSpot - currentPrice : currentPrice - closestBarrierFromSpot)
+    : Number.POSITIVE_INFINITY;
 
   const distFromEntryZoneAtr = Number((distFromEntryZone / safeAtr).toFixed(2));
   const distToOpposingBarrierAtr = Number.isFinite(distToOpposingBarrier)
     ? Number((distToOpposingBarrier / safeAtr).toFixed(2))
     : 99;
+
+  // Check if nearby H1 or primary support/resistance obstructs clean runway from entry
+  const barrierRunwayFromEntry = closestBarrierFromSpot !== null
+    ? isBuy
+      ? closestBarrierFromSpot - entryReferencePrice
+      : entryReferencePrice - closestBarrierFromSpot
+    : Number.POSITIVE_INFINITY;
+  const barrierRunwayRr = slDistance > 1e-6 && Number.isFinite(barrierRunwayFromEntry)
+    ? barrierRunwayFromEntry / slDistance
+    : 99;
+
+  let obstructingZoneWarning: string | null = null;
+  if (
+    closestBarrierFromSpot !== null &&
+    (distToOpposingBarrier < safeAtr * 0.65 || barrierRunwayRr < 1.2)
+  ) {
+    obstructingZoneWarning = isBuy
+      ? `Nearby ${h1OpposingLevel === closestBarrierFromSpot ? 'H1' : input.timeframe} resistance at ${formatRawPrice(closestBarrierFromSpot, dp)} sits directly above entry (${Math.max(0, barrierRunwayRr).toFixed(2)}R clearance), obstructing immediate BUY follow-through.`
+      : `Nearby ${h1OpposingLevel === closestBarrierFromSpot ? 'H1' : input.timeframe} support at ${formatRawPrice(closestBarrierFromSpot, dp)} sits directly below entry (${Math.max(0, barrierRunwayRr).toFixed(2)}R clearance), obstructing immediate SELL follow-through.`;
+    opposingReasons.push(obstructingZoneWarning);
+  }
 
   // Baseline used a single hard cutoff at 1.65 ATR; calibrated separates Actionable (<=1.85 ATR), Approaching (1.85–2.8 ATR), and Chased/Late (>2.8 ATR)
   const extendedLimitAtr = mode === 'BASELINE' ? 1.65 : 2.65;
@@ -789,8 +957,10 @@ function buildDirectionalScenario(params: {
     opportunityPassedReason = `Price (${formatRawPrice(currentPrice, dp)}) has moved ${distFromEntryZoneAtr.toFixed(1)}× ATR away from the ${isBuy ? 'support' : 'resistance'} entry zone (${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)}); wait for a pullback rather than chasing.`;
     opposingReasons.push(opportunityPassedReason);
   } else if (isDirectlyIntoBarrier) {
-    opportunityPassedReason = `Price is trading directly into opposing ${isBuy ? 'resistance' : 'support'} (${formatRawPrice(isBuy ? nearestRes!.centerPrice : nearestSup!.centerPrice, dp)}), leaving minimal runway before friction.`;
-    opposingReasons.push(opportunityPassedReason);
+    opportunityPassedReason =
+      obstructingZoneWarning ??
+      `Price is trading directly into opposing ${isBuy ? 'resistance' : 'support'} (${formatRawPrice(closestBarrierFromSpot ?? (isBuy ? nearestRes!.centerPrice : nearestSup!.centerPrice), dp)}), leaving minimal runway before friction.`;
+    if (!obstructingZoneWarning) opposingReasons.push(opportunityPassedReason);
   } else if (keyZoneSource === 'HISTORICAL' || keyZoneSource === 'MANUAL') {
     evidenceScore += isApproachingZone ? 0.9 : 1.5;
     supportingReasons.push(
@@ -888,46 +1058,46 @@ function buildDirectionalScenario(params: {
     amdAlignmentNote = 'No clear AMD phase detected (NO_CLEAR_AMD_PATTERN); rely on primary structure and S&R.';
   }
 
-  // 6. Entry Confirmation (M15 when loaded; H1/H4 price-action fallback when M15 unloaded in CALIBRATED mode)
-  if (m15Status === 'CONFIRMED') {
+  // 6. Entry Confirmation (M15 closed candle confirmation required; H1 alignment supports setup formation but never bypasses M15/closed candle confirmation)
+  const closedBarConfirm = evaluateClosedBarEntryConfirmation({
+    direction,
+    recentCandles: input.recentCandles,
+    m15Candles: input.m15Candles,
+    m15Status,
+    entryZoneMin,
+    entryZoneMax,
+    safeAtr,
+    marketStructure,
+  });
+
+  if (m15Status === 'CONFIRMED' && closedBarConfirm.confirmed) {
     evidenceScore += 1.5;
-    supportingReasons.push(`M15 execution structure is loaded and confirms ${targetBias.toLowerCase()} entry alignment.`);
+    supportingReasons.push(`M15 closed confirmation active: ${closedBarConfirm.detail}`);
+  } else if (m15Status === 'CONFIRMED') {
+    evidenceScore += 1.0;
+    supportingReasons.push(`M15 execution structure aligns ${targetBias.toLowerCase()}; verify closed candle trigger inside zone.`);
   } else if (m15Status === 'CONFLICTING') {
     const isNormalPullback =
       mode === 'CALIBRATED' &&
       multiTimeframe.disagreementAnalysis?.classification === 'NORMAL_PULLBACK' &&
       structureConfirmed;
     if (isNormalPullback) {
-      opposingReasons.push(`M15 is in a normal counter-trend pullback inside intact ${input.timeframe} ${targetBias.toLowerCase()} structure; wait for M15 shift at zone.`);
+      opposingReasons.push(`M15 is in a normal counter-trend pullback inside intact ${input.timeframe} ${targetBias.toLowerCase()} structure; wait for closed M15 shift at zone.`);
     } else {
       opposingReasons.push(`M15 intraday structure currently opposes this ${direction} scenario.`);
     }
   } else if (m15Status === 'UNLOADED') {
-    if (mode === 'CALIBRATED') {
-      const h1Confirms = h1Frame.status === 'LOADED' && h1Frame.trendDirection === targetBias;
-      const barConfirm = evaluateClosedBarEntryConfirmation({
-        direction,
-        recentCandles: input.recentCandles,
-        entryZoneMin,
-        entryZoneMax,
-        safeAtr,
-        marketStructure,
-        liquidity,
-      });
-      if (h1Confirms) {
-        evidenceScore += 1.0;
-        supportingReasons.push(`M15 is unloaded; H1 structure confirms ${targetBias.toLowerCase()} setup alignment.`);
-      } else if (barConfirm.confirmed) {
-        evidenceScore += 0.9;
-        supportingReasons.push(barConfirm.detail);
-      } else {
-        opposingReasons.push(`M15 is unloaded and no closed ${input.timeframe} rejection/displacement bar has confirmed at zone yet.`);
-      }
+    if (mode === 'CALIBRATED' && closedBarConfirm.confirmed && h1Frame.status === 'LOADED' && h1Frame.trendDirection === targetBias) {
+      evidenceScore += 0.9;
+      supportingReasons.push(`M15 unloaded; H1 + closed ${input.timeframe} bar confirmed (${closedBarConfirm.detail}).`);
     } else {
-      opposingReasons.push('M15 candle data is unloaded; lower-timeframe entry confirmation cannot be verified yet.');
+      opposingReasons.push('M15 candle data is unloaded; lower-timeframe closed-candle entry confirmation cannot be verified yet.');
     }
+  } else if (closedBarConfirm.confirmed) {
+    evidenceScore += 1.1;
+    supportingReasons.push(closedBarConfirm.detail);
   } else {
-    opposingReasons.push('M15 structure is neutral/developing; awaiting a confirmed intraday shift.');
+    opposingReasons.push(closedBarConfirm.detail);
   }
 
   // 7. R:R Quality
@@ -967,11 +1137,11 @@ function buildDirectionalScenario(params: {
 
   const confirmationRequired = isBuy
     ? m15Status === 'UNLOADED'
-      ? `Confirm a closed ${h1Frame.status === 'LOADED' ? 'H1' : input.timeframe} bullish rejection/displacement candle inside ${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)} holding above ${formatRawPrice(invalidationLevel, dp)} (load M15 for tighter refinement).`
-      : `Confirm a closed M15 bullish BOS or rejection candle inside ${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)} holding above ${formatRawPrice(invalidationLevel, dp)}.`
+      ? `Load M15 and confirm a closed bullish rejection, failed breakdown reclaim, or BOS candle inside ${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)} holding above ${formatRawPrice(invalidationLevel, dp)}.`
+      : `Confirm a closed M15 bullish BOS, retest, or rejection candle inside ${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)} holding above ${formatRawPrice(invalidationLevel, dp)}.`
     : m15Status === 'UNLOADED'
-      ? `Confirm a closed ${h1Frame.status === 'LOADED' ? 'H1' : input.timeframe} bearish rejection/displacement candle inside ${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)} holding below ${formatRawPrice(invalidationLevel, dp)} (load M15 for tighter refinement).`
-      : `Confirm a closed M15 bearish BOS or rejection candle inside ${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)} holding below ${formatRawPrice(invalidationLevel, dp)}.`;
+      ? `Load M15 and confirm a closed bearish rejection, failed reclaim, or BOS candle inside ${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)} holding below ${formatRawPrice(invalidationLevel, dp)}.`
+      : `Confirm a closed M15 bearish BOS, retest, or failed reclaim candle inside ${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)} holding below ${formatRawPrice(invalidationLevel, dp)}.`;
 
   return Object.freeze({
     direction,
@@ -999,6 +1169,9 @@ function buildDirectionalScenario(params: {
     riskRewardTp1,
     riskRewardTp2,
     riskRewardTp3,
+    riskRewardAtSpot,
+    invalidationRiskRewardAtSpot,
+    obstructingZoneWarning,
     invalidationLevel,
     invalidationReason,
     isExtendedOrLate,
@@ -1052,6 +1225,7 @@ function buildConfluenceChecks(params: {
   // =========================================================================
   let msStatus: ConfluenceCheckStatus;
   let msDetail: string;
+  const h4Frame = multiTimeframe.frames.H4;
   if (marketStructure.regime === 'INSUFFICIENT_DATA' || !marketStructure.providerValid) {
     msStatus = 'UNAVAILABLE';
     msDetail = 'Insufficient confirmed closed candles to evaluate primary market structure.';
@@ -1060,31 +1234,27 @@ function buildConfluenceChecks(params: {
     marketStructure.confirmedBias === targetBias &&
     marketStructure.regime === targetBias
   ) {
-    msStatus = 'PASSED';
-    msDetail = `${input.timeframe} confirmed ${marketStructure.summaryLabel} aligns with ${activeScenario.direction}.`;
+    if (
+      h4Frame.status === 'LOADED' &&
+      (h4Frame.trendDirection !== targetBias ||
+        h4Frame.regime === 'RANGING' ||
+        h4Frame.regime === 'TRANSITIONAL')
+    ) {
+      msStatus = h4Frame.regime === 'TRANSITIONAL' ? 'DEVELOPING' : 'FAILED';
+      msDetail = `Primary H4 structure is ${h4Frame.regime.toLowerCase()} (${h4Frame.trendDirection}); confirmed H4 structure break in ${targetBias.toLowerCase()} direction is required.`;
+    } else {
+      msStatus = 'PASSED';
+      msDetail = `${input.timeframe} confirmed ${marketStructure.summaryLabel} aligns with ${activeScenario.direction}.`;
+    }
   } else if (
-    mode === 'CALIBRATED' &&
     marketStructure.regime === 'TRANSITIONAL' &&
-    marketStructure.transitionalDirection === targetBias &&
-    disagreement?.classification === 'DEVELOPING_REVERSAL'
+    marketStructure.transitionalDirection === targetBias
   ) {
-    msStatus = 'PASSED';
-    msDetail = `${input.timeframe} printed ${marketStructure.latestEvent?.type.replace(/_/g, ' ') ?? 'CHoCH'} with lower-timeframe reversal confirmation (${disagreement.label}).`;
-  } else if (
-    mode === 'CALIBRATED' &&
-    disagreement?.classification === 'COUNTERTREND_OPPORTUNITY' &&
-    activeScenario.keyZoneIsMajor &&
-    !activeScenario.isExtendedOrLate &&
-    activeScenario.distFromEntryZoneAtr <= 1.25
-  ) {
-    msStatus = 'PASSED';
-    msDetail = `Validated countertrend ${activeScenario.direction} reaction off major structural zone (${activeScenario.keyZoneLabel}) with H1/M15 shift.`;
-  } else if (marketStructure.regime === 'TRANSITIONAL') {
     msStatus = 'DEVELOPING';
-    msDetail = `${input.timeframe} structure is TRANSITIONAL (${marketStructure.latestEvent?.type.replace(/_/g, ' ') ?? 'CHoCH'}); awaiting follow-up BOS close.`;
+    msDetail = `${input.timeframe} structure is TRANSITIONAL (${marketStructure.latestEvent?.type.replace(/_/g, ' ') ?? 'CHoCH'}); awaiting follow-up closed BOS before confirming trend.`;
   } else {
     msStatus = 'FAILED';
-    msDetail = `${input.timeframe} structure (${marketStructure.summaryLabel}) does not confirm ${activeScenario.direction} control.`;
+    msDetail = `${input.timeframe} structure (${marketStructure.summaryLabel}) is ranging/mixed and does not confirm ${activeScenario.direction} control.`;
   }
 
   // =========================================================================
@@ -1092,15 +1262,13 @@ function buildConfluenceChecks(params: {
   // =========================================================================
   let srStatus: ConfluenceCheckStatus;
   let srDetail: string;
-  const recentAlignedBos =
-    marketStructure.latestEvent !== null &&
-    marketStructure.confirmedCandleCount - 1 - marketStructure.latestEvent.candleIndex <= 5 &&
-    ((isBuy && marketStructure.latestEvent.type === 'BOS_BULLISH') ||
-      (!isBuy && marketStructure.latestEvent.type === 'BOS_BEARISH'));
 
   if (!supportResistance.providerValid || supportResistance.confirmedCandleCount < 10) {
     srStatus = 'UNAVAILABLE';
     srDetail = 'Insufficient confirmed candle history to establish S&R zones.';
+  } else if (activeScenario.obstructingZoneWarning) {
+    srStatus = 'FAILED';
+    srDetail = activeScenario.obstructingZoneWarning;
   } else if (activeScenario.isExtendedOrLate) {
     srStatus = 'FAILED';
     srDetail = activeScenario.opportunityPassedReason ?? 'Price is extended or directly into an opposing S&R barrier.';
@@ -1110,16 +1278,13 @@ function buildConfluenceChecks(params: {
   } else if (activeScenario.keyZoneSource === 'HISTORICAL' || activeScenario.keyZoneSource === 'MANUAL') {
     srStatus = 'PASSED';
     srDetail = `Entry anchored to ${activeScenario.keyZoneLabel} with clear runway to TP1.`;
-  } else if (mode === 'CALIBRATED' && msStatus === 'PASSED' && recentAlignedBos) {
-    srStatus = 'PASSED';
-    srDetail = `Clean breakout continuation in price discovery backed by fresh ${input.timeframe} BOS (no immediate opposing historical barrier).`;
   } else {
     srStatus = 'DEVELOPING';
     srDetail = 'Price is in discovery territory without an established historical S&R zone anchoring entry.';
   }
 
   // =========================================================================
-  // ESSENTIAL FACTOR 3: Entry Confirmation (M15 preferred; H1/H4 fallback when M15 unloaded)
+  // ESSENTIAL FACTOR 3: Entry Confirmation (M15 closed candle confirmation required)
   // =========================================================================
   let entryStatus: ConfluenceCheckStatus;
   let entryDetail: string;
@@ -1140,50 +1305,53 @@ function buildConfluenceChecks(params: {
       entryDetail = `M15 intraday structure opposes ${activeScenario.direction} entry.`;
     }
   } else {
-    // CALIBRATED ENTRY CONFIRMATION:
-    // - Loaded M15 aligned -> PASSED
-    // - Loaded M15 opposing inside a NORMAL_PULLBACK -> DEVELOPING (never hard-failed as structural conflict!)
-    // - Unloaded M15 -> allow confirmed H1 alignment OR closed-bar H4/D1 zone rejection/displacement
     const closedBarConfirm = evaluateClosedBarEntryConfirmation({
       direction: activeScenario.direction,
       recentCandles: input.recentCandles,
+      m15Candles: input.m15Candles,
+      m15Status: activeScenario.m15ConfirmationStatus,
       entryZoneMin: activeScenario.entryZoneMin,
       entryZoneMax: activeScenario.entryZoneMax,
       safeAtr,
       marketStructure,
-      liquidity,
     });
 
     if (activeScenario.m15ConfirmationStatus === 'CONFIRMED') {
-      entryStatus = 'PASSED';
-      entryDetail = `M15 structure is loaded and confirms ${targetBias.toLowerCase()} execution alignment.`;
-    } else if (activeScenario.m15ConfirmationStatus === 'UNLOADED') {
-      if (h1Frame.status === 'LOADED' && h1Frame.trendDirection === targetBias) {
-        entryStatus = 'PASSED';
-        entryDetail = `M15 unloaded; H1 structure confirms ${targetBias.toLowerCase()} entry alignment (load M15 for tighter refinement).`;
-      } else if (closedBarConfirm.confirmed) {
-        entryStatus = 'PASSED';
-        entryDetail = `M15 unloaded; ${closedBarConfirm.detail}`;
-      } else if (h1Frame.status === 'LOADED' && h1Frame.trendDirection === oppBias && disagreement?.classification === 'NORMAL_PULLBACK') {
+      if (Array.isArray(input.m15Candles) && input.m15Candles.length > 0 && !closedBarConfirm.confirmed) {
         entryStatus = 'DEVELOPING';
-        entryDetail = `Normal H1 pullback active while M15 is unloaded; wait for closed ${input.timeframe}/H1 rejection at zone.`;
+        entryDetail = closedBarConfirm.detail;
+      } else {
+        entryStatus = 'PASSED';
+        entryDetail = closedBarConfirm.confirmed
+          ? closedBarConfirm.detail
+          : `M15 closed structure confirms ${targetBias.toLowerCase()} execution alignment.`;
+      }
+    } else if (activeScenario.m15ConfirmationStatus === 'UNLOADED') {
+      if (closedBarConfirm.confirmed && h1Frame.status === 'LOADED' && h1Frame.trendDirection === targetBias) {
+        entryStatus = 'PASSED';
+        entryDetail = `M15 unloaded; H1 + closed ${input.timeframe} confirmation active (${closedBarConfirm.detail}).`;
       } else {
         entryStatus = 'DEVELOPING';
-        entryDetail = `M15 unloaded and ${closedBarConfirm.detail}`;
+        entryDetail = `M15 candles unloaded — load M15 and verify closed candle rejection or failed reclaim before entering.`;
       }
     } else if (activeScenario.m15ConfirmationStatus === 'DEVELOPING') {
-      if (h1Frame.status === 'LOADED' && h1Frame.trendDirection === targetBias && closedBarConfirm.confirmed) {
+      if (
+        Array.isArray(input.m15Candles) &&
+        input.m15Candles.length > 0 &&
+        closedBarConfirm.confirmed &&
+        h1Frame.status === 'LOADED' &&
+        h1Frame.trendDirection === targetBias
+      ) {
         entryStatus = 'PASSED';
-        entryDetail = `M15 is basing (neutral) at zone while H1 and closed ${input.timeframe} price action confirm ${targetBias.toLowerCase()} entry.`;
+        entryDetail = closedBarConfirm.detail;
       } else {
         entryStatus = 'DEVELOPING';
-        entryDetail = 'M15 structure is neutral/developing at zone; awaiting a confirmed M15 directional BOS/CHoCH close.';
+        entryDetail = closedBarConfirm.detail;
       }
     } else {
-      // M15 is CONFLICTING
       if (disagreement?.classification === 'NORMAL_PULLBACK' && activeScenario.structureConfirmed) {
         entryStatus = 'DEVELOPING';
-        entryDetail = `M15 is retracing counter to ${input.timeframe} ${targetBias} trend (Normal Pullback); wait for M15 bullish/bearish shift at the ${activeScenario.direction === 'BUY' ? 'support' : 'resistance'} zone.`;
+        entryDetail = `M15 is retracing counter to ${input.timeframe} ${targetBias} trend (Normal Pullback); wait for M15 closed-candle shift at the ${activeScenario.direction === 'BUY' ? 'support' : 'resistance'} zone.`;
       } else {
         entryStatus = 'FAILED';
         entryDetail = `M15 intraday structure actively opposes ${activeScenario.direction} entry without pullback stabilization.`;
@@ -1342,16 +1510,20 @@ function buildConfluenceChecks(params: {
     if (
       (isBuy && amd.classification === 'BULLISH_DISTRIBUTION') ||
       (!isBuy && amd.classification === 'BEARISH_DISTRIBUTION') ||
-      (amd.classification === 'CONFIRMED_MANIPULATION' && amd.directionalInterpretation === targetBias)
+      (amd.classification === 'CONFIRMED_MANIPULATION' &&
+        amd.directionalInterpretation === targetBias &&
+        activeScenario.structureConfirmed &&
+        marketStructure.confirmedBias === targetBias)
     ) {
       amdStatus = 'PASSED';
       amdDetail = `AMD phase ${amd.classification.replace(/_/g, ' ')} confirms ${activeScenario.direction} directional flow.`;
     } else if (
       amd.classification === 'ACCUMULATION' ||
+      amd.classification === 'CONFIRMED_MANIPULATION' ||
       (amd.classification === 'POTENTIAL_MANIPULATION' && amd.directionalInterpretation === targetBias)
     ) {
       amdStatus = 'DEVELOPING';
-      amdDetail = `AMD phase ${amd.classification.replace(/_/g, ' ')} is developing; awaiting confirmed structural expansion.`;
+      amdDetail = `AMD phase ${amd.classification.replace(/_/g, ' ')} has NOT yet completed structural distribution follow-through.`;
     } else {
       amdStatus = 'FAILED';
       amdDetail =
@@ -1360,7 +1532,6 @@ function buildConfluenceChecks(params: {
           : `AMD phase (${amd.classification.replace(/_/g, ' ')}) opposes ${activeScenario.direction}.`;
     }
   } else {
-    // CALIBRATED & DE-CORRELATED AMD + INDICATOR CONTEXT:
     const isDuplicateSweep =
       passedViaSweep &&
       amd.classification === 'CONFIRMED_MANIPULATION' &&
@@ -1368,13 +1539,13 @@ function buildConfluenceChecks(params: {
 
     if (isDuplicateSweep) {
       amdDecorrelatedNote =
-        'De-correlated: sweep already counted under Liquidity; evaluated independently via EMA trend alignment.';
-      if (emaTrendSupports) {
+        'De-correlated: sweep already counted under Liquidity; manipulation requires subsequent structural break + EMA follow-through.';
+      if (emaTrendSupports && activeScenario.structureConfirmed && marketStructure.confirmedBias === targetBias) {
         amdStatus = 'PASSED';
-        amdDetail = `Independent EMA trend alignment supports ${activeScenario.direction} (AMD manipulation sweep de-correlated from Liquidity to prevent double-counting).`;
+        amdDetail = `Independent EMA & confirmed structure support ${activeScenario.direction} follow-through after liquidity sweep.`;
       } else {
         amdStatus = 'DEVELOPING';
-        amdDetail = `AMD manipulation reflects the sweep already counted in Liquidity; awaiting independent EMA/expansion confirmation${!ema50Ready ? ' (EMA50 warming up — non-blocking)' : ''}.`;
+        amdDetail = `Manipulation sweep detected without confirmed structural follow-through${!ema50Ready ? ' (EMA50 warming up)' : ''} — NOT confirmed distribution yet.`;
       }
     } else if (
       (isBuy && amd.classification === 'BULLISH_DISTRIBUTION') ||
@@ -1386,27 +1557,32 @@ function buildConfluenceChecks(params: {
       amd.classification === 'CONFIRMED_MANIPULATION' &&
       amd.directionalInterpretation === targetBias
     ) {
-      amdStatus = 'PASSED';
-      amdDetail = `AMD confirmed manipulation aligns ${targetBias.toLowerCase()} independently.`;
+      if (activeScenario.structureConfirmed && marketStructure.confirmedBias === targetBias && emaTrendSupports) {
+        amdStatus = 'PASSED';
+        amdDetail = `AMD manipulation followed by confirmed ${targetBias.toLowerCase()} structure and aligned EMAs.`;
+      } else {
+        amdStatus = 'DEVELOPING';
+        amdDetail = `Liquidity sweep / manipulation detected leaning ${targetBias.toLowerCase()}, but structural distribution follow-through is still pending.`;
+      }
     } else if (
       (isBuy && amd.classification === 'BEARISH_DISTRIBUTION') ||
       (!isBuy && amd.classification === 'BULLISH_DISTRIBUTION') ||
       (amd.classification === 'CONFIRMED_MANIPULATION' && amd.directionalInterpretation === oppBias)
     ) {
       amdStatus = 'FAILED';
-      amdDetail = `AMD phase (${amd.classification.replace(/_/g, ' ')}) actively opposes ${activeScenario.direction}.`;
+      amdDetail = `Module 4 AMD (${amd.classification.replace(/_/g, ' ')}) opposes ${activeScenario.direction}.`;
+    } else if (!ema50Ready) {
+      amdStatus = 'DEVELOPING';
+      amdDetail = `EMA50 is still warming up (${amd.classification.replace(/_/g, ' ').toLowerCase()}) — trend indicator confirmation incomplete.`;
     } else if (emaTrendSupports) {
-      // Clean trend-continuation setup even when AMD is NO_CLEAR_AMD_PATTERN or ACCUMULATION
       amdStatus = 'PASSED';
-      amdDetail = `EMA ${ema50Ready ? '20/50' : '20 (EMA50 warming up)'} trend posture supports ${activeScenario.direction} continuation (${amd.classification === 'NO_CLEAR_AMD_PATTERN' ? 'clean trend without forced AMD range' : `AMD ${amd.classification.toLowerCase()}`}).`;
+      amdDetail = `EMA 20/50 trend posture supports ${activeScenario.direction} continuation (${amd.classification === 'NO_CLEAR_AMD_PATTERN' ? 'clean trend without forced AMD range' : `AMD ${amd.classification.toLowerCase()}`}).`;
     } else if (emaTrendOpposes && amd.classification === 'NO_CLEAR_AMD_PATTERN') {
       amdStatus = 'FAILED';
       amdDetail = `No supportive AMD phase and price sits on the opposing side of EMA 20/50.`;
     } else {
       amdStatus = 'DEVELOPING';
-      amdDetail = !ema50Ready
-        ? `EMA50 is warming up and AMD is ${amd.classification.replace(/_/g, ' ').toLowerCase()}; supporting context neutral (does not block valid price-action setups).`
-        : `AMD (${amd.classification.replace(/_/g, ' ')}) and EMA posture are neutral/developing.`;
+      amdDetail = `AMD (${amd.classification.replace(/_/g, ' ')}) and EMA posture are neutral/developing.`;
     }
   }
 
@@ -2244,14 +2420,29 @@ export function evaluateTradeSetup(input: TradeSetupEngineInput): TradeSetupEval
     // - Valid data, geometry, not invalidated, not in genuine structural conflict
     // - Clear directional bias (not neutral) and meaningful directional edge
     // - All 4 Essential factors passing (OR 3 Essential + price-discovery continuation with >=2 Supporting)
+    const h4LoadedCheck = input.multiTimeframe.frames.H4;
+    const loadedH4Valid =
+      h4LoadedCheck.status !== 'LOADED' ||
+      (h4LoadedCheck.trendDirection === preferredDirection &&
+        h4LoadedCheck.regime === preferredDirection);
+    const manipulationWithoutFollowThrough =
+      (input.amd.classification === 'CONFIRMED_MANIPULATION' ||
+        input.amd.classification === 'POTENTIAL_MANIPULATION') &&
+      (!activeScenario.structureConfirmed ||
+        input.marketStructure.confirmedBias !== preferredDirection ||
+        input.marketStructure.regime === 'RANGING' ||
+        input.marketStructure.regime === 'TRANSITIONAL');
     const essentialQualified =
-      confluence.essentialPassed === 4 ||
-      (confluence.essentialPassed === 3 &&
-        msCheck.status === 'PASSED' &&
-        entryCheck.status === 'PASSED' &&
-        rrCheck.status === 'PASSED' &&
-        srCheck.status === 'DEVELOPING' &&
-        confluence.supportingPassed >= 2);
+      confluence.essentialPassed === 4 &&
+      msCheck.status === 'PASSED' &&
+      srCheck.status === 'PASSED' &&
+      entryCheck.status === 'PASSED' &&
+      rrCheck.status === 'PASSED' &&
+      !activeScenario.obstructingZoneWarning &&
+      !manipulationWithoutFollowThrough &&
+      loadedH4Valid &&
+      input.marketStructure.regime !== 'RANGING' &&
+      input.marketStructure.regime !== 'TRANSITIONAL';
 
     const hasDirectionalLeadership =
       preferredDirection !== 'NEUTRAL' &&
@@ -2539,6 +2730,39 @@ export function evaluateTradeSetup(input: TradeSetupEngineInput): TradeSetupEval
     limitations.push('NEWS DATA UNAVAILABLE: Verify macro calendar externally before placing live trades.');
   }
 
+  const entryConfState: 'CONFIRMED' | 'PENDING' | 'CONFLICTING' | 'UNLOADED' =
+    confluence.checks.find((c) => c.id === 'ENTRY_CONFIRMATION')?.status === 'PASSED'
+      ? 'CONFIRMED'
+      : activeScenario.m15ConfirmationStatus === 'CONFLICTING'
+        ? 'CONFLICTING'
+        : activeScenario.m15ConfirmationStatus === 'UNLOADED'
+          ? 'UNLOADED'
+          : 'PENDING';
+  const setupFormState: 'READY' | 'FORMING' | 'NONE' =
+    decision === 'BUY_CONDITIONAL' || decision === 'SELL_CONDITIONAL'
+      ? 'READY'
+      : opportunityClassification === 'DEVELOPING_SETUP'
+        ? 'FORMING'
+        : 'NONE';
+  const execReadinessState:
+    | 'EXECUTABLE_BUY'
+    | 'EXECUTABLE_SELL'
+    | 'WAIT_CONFIRMATION_INCOMPLETE'
+    | 'WAIT_BLOCKED' =
+    decision === 'BUY_CONDITIONAL'
+      ? 'EXECUTABLE_BUY'
+      : decision === 'SELL_CONDITIONAL'
+        ? 'EXECUTABLE_SELL'
+        : decision === 'WAIT_AWAITING_CONFIRMATION'
+          ? 'WAIT_CONFIRMATION_INCOMPLETE'
+          : 'WAIT_BLOCKED';
+  const readinessBlockers = confluence.checks
+    .filter((c) => c.status !== 'PASSED')
+    .map((c) => `${c.label}: ${c.detail}`);
+  if (activeScenario.obstructingZoneWarning && !readinessBlockers.some((b) => b.includes(activeScenario.obstructingZoneWarning!))) {
+    readinessBlockers.unshift(activeScenario.obstructingZoneWarning);
+  }
+
   return Object.freeze({
     symbol: input.symbol,
     timeframe: input.timeframe,
@@ -2575,6 +2799,14 @@ export function evaluateTradeSetup(input: TradeSetupEngineInput): TradeSetupEval
     secondaryWatchItems: Object.freeze(secondaryWatchItems),
     nonExecutionDisclaimer:
       'Decision support only — this application never places, routes, or executes trades automatically. Always verify spreads, broker quotes, and position sizing manually.',
+    decisionReadiness: Object.freeze({
+      directionalBias: preferredDirection,
+      setupFormation: setupFormState,
+      entryConfirmation: entryConfState,
+      executionReadiness: execReadinessState,
+      summary: `Bias: ${preferredDirection} · Setup: ${setupFormState} · Entry Trigger: ${entryConfState} · Execution: ${execReadinessState.replace(/_/g, ' ')}`,
+      blockers: Object.freeze(readinessBlockers),
+    }),
     stageBriefs,
     evidence: Object.freeze(evidence),
     limitations: Object.freeze(limitations),

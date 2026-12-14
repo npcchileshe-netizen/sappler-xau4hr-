@@ -66,40 +66,74 @@ export function buildRiskDeskConclusion(input: {
       meaning: 'Executing an order when stop loss is on the wrong side of entry or contract specs are missing exposes your account to unmeasured losses.',
       keyPositive: 'The risk guard blocked order execution before an invalid lot size could be placed.',
       keyRisk: issues || 'Stop-loss and target geometry does not match the chosen trade direction.',
-      nextAction: 'Correct your Entry, Stop Loss, and Take Profit levels (or click Snap to Active Setup) so lot sizing becomes calculable.',
+      contradiction: `${issues || 'Missing contract specification or invalid directional geometry.'} Note: SAPPLER Risk Desk is simulation/advisory only and never protects external MT5 orders.`,
+      nextAction: 'WAIT — correct Entry, Stop Loss, and Take Profit or verify broker contract specifications before sizing.',
+      finalDecision: 'WAIT',
       confidence: 'HIGH',
       confidenceReason: 'Deterministic geometry and broker specification validation.',
     };
   }
 
   const exceedsDailyDrawdown = Boolean(verifiedCalc.exceedsMaxDailyDrawdown);
+  const exceedsCombinedCap = Boolean(verifiedCalc.exceedsCombinedExposureCap);
   const minLotOverRisk = Boolean(verifiedCalc.minLotExceedsRisk);
   const abovePolicy = riskSettings.riskPercent > maxSingleTradePolicyPct;
   const aboveRec = riskSettings.riskPercent > recommendedRiskPct;
   const poorRr = verifiedCalc.rr1 < 1.5;
   const unverifiedSpecs = !verifiedCalc.isBrokerVerified;
+  const isUnverifiedSeedBalance =
+    !riskSettings.riskProfileVerifiedByUser && Math.abs(riskSettings.accountBalance - 50000) < 0.01;
 
-  const compliant = !exceedsDailyDrawdown && !minLotOverRisk && !abovePolicy && !poorRr && !unverifiedSpecs;
+  const compliant =
+    !exceedsDailyDrawdown &&
+    !exceedsCombinedCap &&
+    !minLotOverRisk &&
+    !abovePolicy &&
+    !poorRr &&
+    !unverifiedSpecs &&
+    !isUnverifiedSeedBalance;
   const verdictTag = exceedsDailyDrawdown
     ? 'EXCEEDS DAILY CAP'
-    : minLotOverRisk
-      ? 'MIN LOT OVER-RISK'
-      : abovePolicy
-        ? 'EXCEEDS RISK CAP'
-        : poorRr
-          ? 'POOR REWARD-TO-RISK'
-          : unverifiedSpecs
-            ? 'VERIFY BROKER SPECS'
-            : aboveRec
-              ? 'ELEVATED RISK'
-              : 'MEETS RISK RULES';
+    : exceedsCombinedCap
+      ? 'COMBINED EXPOSURE CAP'
+      : minLotOverRisk
+        ? 'MIN LOT OVER-RISK'
+        : abovePolicy
+          ? 'EXCEEDS RISK CAP'
+          : poorRr
+            ? 'POOR REWARD-TO-RISK'
+            : unverifiedSpecs
+              ? 'VERIFY BROKER SPECS'
+              : isUnverifiedSeedBalance
+                ? 'CONFIRM REAL BALANCE'
+                : aboveRec
+                  ? 'ELEVATED RISK'
+                  : 'MEETS RISK RULES';
 
   const tone: ConclusionTone =
-    exceedsDailyDrawdown || minLotOverRisk || abovePolicy
+    exceedsDailyDrawdown || exceedsCombinedCap || minLotOverRisk || abovePolicy
       ? 'negative'
-      : poorRr || unverifiedSpecs || aboveRec
+      : poorRr || unverifiedSpecs || isUnverifiedSeedBalance || aboveRec
         ? 'caution'
         : 'positive';
+
+  const riskDecision: 'BUY' | 'SELL' | 'WAIT' = compliant ? direction : 'WAIT';
+
+  const contradictionText = [
+    unverifiedSpecs
+      ? 'Broker contract specs (contract size / tick value / step) are unverified defaults.'
+      : null,
+    isUnverifiedSeedBalance
+      ? `Account balance still uses the seeded $${riskSettings.accountBalance.toLocaleString()} default (explain why e.g. $50k @ $15 SL = 0.33 lots differs from small live MT5 accounts).`
+      : null,
+    verifiedCalc.existingOpenPositionsCount > 0
+      ? `Combined portfolio risk (${verifiedCalc.combinedRiskPercent.toFixed(2)}% across ${verifiedCalc.existingOpenPositionsCount + 1} positions / ${verifiedCalc.combinedTotalLots.toFixed(2)} lots) compounds slippage exposure.`
+      : null,
+    poorRr ? `TP1 R:R (${verifiedCalc.rr1.toFixed(2)}R) is below 1.50R target.` : null,
+    'Dashboard stop-loss is paper/advisory ONLY and does NOT protect external MT5 positions.',
+  ]
+    .filter(Boolean)
+    .join(' ');
 
   return {
     moduleId: 'risk-desk',
@@ -107,51 +141,51 @@ export function buildRiskDeskConclusion(input: {
     verdictTag,
     tone,
     summary: compliant
-      ? `This ${symbol} ${direction} plan meets your configured risk rules: ${verifiedCalc.roundedLotSize.toFixed(2)} lots risks ${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)} (${verifiedCalc.actualRiskPercent.toFixed(2)}%) for ${fmtUsd(verifiedCalc.rewardTp1Usd)} potential reward (1:${verifiedCalc.rr1.toFixed(2)} R:R).`
+      ? `This ${symbol} ${direction} plan meets your configured risk rules: ${verifiedCalc.roundedLotSize.toFixed(2)} lots risks ${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)} (${verifiedCalc.actualRiskPercent.toFixed(2)}%) on ${fmtUsd(verifiedCalc.effectiveAccountCapital)} capital for ${fmtUsd(verifiedCalc.rewardTp1Usd)} reward (${verifiedCalc.rr1.toFixed(2)}R).`
       : exceedsDailyDrawdown
-        ? `Actual trade risk (${verifiedCalc.actualRiskPercent.toFixed(2)}%, ${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}) exceeds your ${riskSettings.maxDailyDrawdownPercent.toFixed(1)}% daily drawdown cap — reduce size or widen stop/balance before executing.`
-        : minLotOverRisk
-          ? `Minimum lot floor (${verifiedCalc.roundedLotSize.toFixed(2)} lots) forces ${verifiedCalc.actualRiskPercent.toFixed(2)}% actual risk (${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}), exceeding your ${riskSettings.riskPercent.toFixed(2)}% configured limit.`
-          : abovePolicy
-            ? `Risk per trade (${riskSettings.riskPercent.toFixed(2)}%) exceeds the ${maxSingleTradePolicyPct.toFixed(1)}% single-trade safety cap — reduce risk before executing.`
-            : poorRr
-              ? `Reward-to-risk is only 1:${verifiedCalc.rr1.toFixed(2)}, which is below the 1:1.5 minimum needed for resilient expectancy.`
-              : unverifiedSpecs
-                ? `Position sizing (${verifiedCalc.roundedLotSize.toFixed(2)} lots, risking ${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}) uses unverified default broker contract specs — confirm specs before live trading.`
-                : `Trade size (${verifiedCalc.roundedLotSize.toFixed(2)} lots) is valid with 1:${verifiedCalc.rr1.toFixed(2)} R:R, though ${riskSettings.riskPercent.toFixed(2)}% risk is above the 1.0% institutional standard.`,
-    detected: `${direction} ${symbol} @ $${fmtPrice(entryPrice, dp)} · SL $${fmtPrice(stopLoss, dp)} (${verifiedCalc.slPips.toFixed(1)} pts) · TP $${fmtPrice(takeProfit, dp)} · Lot size ${verifiedCalc.roundedLotSize.toFixed(2)} · Actual risk ${verifiedCalc.actualRiskPercent.toFixed(2)}% (${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}) vs. Daily cap ${riskSettings.maxDailyDrawdownPercent.toFixed(1)}%.`,
+        ? `Actual trade risk (${verifiedCalc.actualRiskPercent.toFixed(2)}%, ${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}) exceeds your ${riskSettings.maxDailyDrawdownPercent.toFixed(1)}% daily drawdown cap — reduce size or widen balance before executing.`
+        : exceedsCombinedCap
+          ? `Combined risk across existing open positions (${verifiedCalc.existingOpenTotalLots.toFixed(2)} lots) plus ${verifiedCalc.roundedLotSize.toFixed(2)} lots reaches ${verifiedCalc.combinedRiskPercent.toFixed(2)}% (${fmtUsd(verifiedCalc.combinedRiskUsd)}), exceeding your ${riskSettings.maxDailyDrawdownPercent.toFixed(1)}% cap.`
+          : minLotOverRisk
+            ? `Minimum lot floor (${verifiedCalc.roundedLotSize.toFixed(2)} lots) forces ${verifiedCalc.actualRiskPercent.toFixed(2)}% actual risk (${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}), exceeding your ${riskSettings.riskPercent.toFixed(2)}% limit.`
+            : abovePolicy
+              ? `Risk per trade (${riskSettings.riskPercent.toFixed(2)}%) exceeds the ${maxSingleTradePolicyPct.toFixed(1)}% single-trade safety cap — reduce risk before executing.`
+              : poorRr
+                ? `Reward-to-risk from entry ${fmtPrice(entryPrice, dp)} is only ${verifiedCalc.rr1.toFixed(2)}R, below the 1.50R minimum needed for resilient expectancy.`
+                : isUnverifiedSeedBalance
+                  ? `Lot size (${verifiedCalc.roundedLotSize.toFixed(2)} lots) is computed against the unconfirmed $50,000 default balance — confirm your live MT5 equity before sizing.`
+                  : unverifiedSpecs
+                    ? `Position sizing (${verifiedCalc.roundedLotSize.toFixed(2)} lots, risking ${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}) uses unverified default broker contract specs — NOT safe until confirmed.`
+                    : `Trade size (${verifiedCalc.roundedLotSize.toFixed(2)} lots) is calculable with ${verifiedCalc.rr1.toFixed(2)}R, though ${riskSettings.riskPercent.toFixed(2)}% risk is above 1.0%.`,
+    detected: `${direction} ${symbol} @ ${fmtPrice(entryPrice, dp)} · SL ${fmtPrice(stopLoss, dp)} (${verifiedCalc.slPips.toFixed(1)} pts) · TP ${fmtPrice(takeProfit, dp)} · Lot ${verifiedCalc.roundedLotSize.toFixed(2)} · Single risk ${verifiedCalc.actualRiskPercent.toFixed(2)}% (${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)})${verifiedCalc.existingOpenPositionsCount > 0 ? ` · Combined ${verifiedCalc.combinedTotalLots.toFixed(2)}L / ${verifiedCalc.combinedRiskPercent.toFixed(2)}%` : ''}.`,
     meaning:
       verifiedCalc.rr1 >= 2
-        ? `With a 1:${verifiedCalc.rr1.toFixed(2)} payoff ratio, you only need to win about ${verifiedCalc.breakEvenWinRatePct.toFixed(1)}% of similar trades to break even before execution costs.`
-        : `A 1:${verifiedCalc.rr1.toFixed(2)} payoff requires winning at least ${verifiedCalc.breakEvenWinRatePct.toFixed(1)}% of trades just to break even, leaving less margin for error.`,
+        ? `With a ${verifiedCalc.rr1.toFixed(2)}R payoff ratio from entry ${fmtPrice(entryPrice, dp)}, break-even win rate is ${verifiedCalc.breakEvenWinRatePct.toFixed(1)}%.`
+        : `A ${verifiedCalc.rr1.toFixed(2)}R payoff requires winning >= ${verifiedCalc.breakEvenWinRatePct.toFixed(1)}% of trades to break even.`,
     keyPositive:
       verifiedCalc.rr1 >= 1.5
-        ? `Stop loss is clearly defined and potential reward (${fmtUsd(verifiedCalc.rewardTp1Usd)}) outweighs planned risk (${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}).`
-        : `Exact dollar loss at stop-out (${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}) is transparently calculated upfront.`,
+        ? `Stop loss is clearly defined and reward (${fmtUsd(verifiedCalc.rewardTp1Usd)}) outweighs planned risk (${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}).`
+        : `Exact dollar loss at stop-out (${fmtUsd(verifiedCalc.actualRiskAtRoundedLot)}) is transparently computed before entry.`,
     keyRisk:
       verifiedCalc.riskLimitWarning ??
-      (abovePolicy
-        ? `Risking ${riskSettings.riskPercent.toFixed(2)}% per trade means just a few consecutive losses can breach your ${riskSettings.maxDailyDrawdownPercent.toFixed(1)}% daily drawdown limit.`
-        : unverifiedSpecs
-          ? 'If your live broker uses a different contract size or tick value for XAU/USD, real dollar risk could differ from this estimate.'
-          : poorRr
-            ? 'Taking trades below 1:1.5 R:R makes recovery difficult after a losing streak.'
-            : 'Slippage during major economic releases can widen real stop-loss fill distance.'),
-    nextAction: exceedsDailyDrawdown
-      ? 'Do NOT execute this trade as sized; widen the account balance, tighten Risk %, or skip setups that breach your daily drawdown budget.'
+      contradictionText,
+    contradiction: contradictionText,
+    nextAction: exceedsDailyDrawdown || exceedsCombinedCap
+      ? 'WAIT — reduce position count/lots or adjust risk %, and verify SLs directly inside MT5.'
       : minLotOverRisk
-        ? 'Either accept the higher minimum-lot dollar risk explicitly or wait for a tighter stop distance that fits inside your risk budget.'
-        : abovePolicy
-          ? 'Click Reset to 1.0% Recommended Risk before placing the order.'
+        ? 'WAIT — do not force an oversized minimum lot above your risk cap.'
+        : isUnverifiedSeedBalance
+          ? 'Enter your actual broker account balance/equity and confirm broker specs before using this lot size.'
           : unverifiedSpecs
-            ? 'Verify your broker’s XAU/USD contract size and tick value, then click Confirm Broker Specs.'
+            ? 'Verify contract size, tick size/value, and lot step against your broker, then click Confirm Broker Specs.'
             : poorRr
-              ? 'Wait for a better entry closer to support/resistance or widen the target to at least 1:2 R:R.'
-              : 'Confirm the Dashboard/Analytics verdict agrees with this direction before executing.',
-    confidence: unverifiedSpecs ? 'MODERATE' : 'HIGH',
-    confidenceReason: unverifiedSpecs
-      ? 'Math is exact, but contract specs have not been confirmed against your live broker yet.'
-      : 'Verified broker specifications and valid directional trade geometry.',
+              ? 'WAIT for a better entry or structure-anchored target with >= 1.50R.'
+              : 'Ensure Dashboard setup confirmation is complete and manage live SL orders directly on your broker terminal.',
+    finalDecision: riskDecision,
+    confidence: unverifiedSpecs || isUnverifiedSeedBalance ? 'LOW' : 'HIGH',
+    confidenceReason: unverifiedSpecs || isUnverifiedSeedBalance
+      ? 'Formula is exact, but broker contract specs or real account equity have not been user-confirmed yet.'
+      : 'User-verified broker specifications, account capital, and valid trade geometry.',
   };
 }
 
@@ -203,18 +237,23 @@ export function buildNewsConclusion(input: {
       verdictTag: 'FEED UNAVAILABLE',
       tone: 'caution',
       summary:
-        'Live economic news and calendar items are currently unavailable, so you cannot assume trading conditions are clear of sudden macro shocks.',
-      detected: newsError ?? '0 verified headlines currently loaded.',
-      meaning: 'Unexpected US inflation, payroll, or Federal Reserve headlines can move gold $20–$50 in seconds.',
-      keyPositive: 'The system clearly flags feed unavailability instead of showing outdated or invented events.',
-      keyRisk: 'Entering XAU/USD blindly right before an unannounced USD catalyst can trigger severe slippage.',
-      nextAction: 'Click Refresh Wire and verify major US economic release times before opening new gold trades.',
+        'Live economic calendar and news wire items are unavailable, so event risk has NOT been verified.',
+      detected: newsError ?? '0 verified headlines or structured calendar releases currently loaded.',
+      meaning: 'Unexpected US inflation, payroll, or Federal Reserve releases can move gold $20–$50 in seconds.',
+      keyPositive: 'The system explicitly flags missing calendar/news data instead of fabricating events.',
+      keyRisk: 'Entering XAU/USD without checking a live economic calendar risks severe release slippage.',
+      contradiction: 'Structured economic calendar data AND live macro RSS wires are currently absent — event risk is completely unverified.',
+      nextAction: 'Click Refresh Wire and manually verify scheduled US economic releases before executing trades.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: `News wire status is ${loadState}.`,
-      dataStatusNote: 'Macro news feed unavailable — treat news risk with caution.',
+      dataStatusNote: 'Macro calendar & news feed unavailable — event risk unverified.',
     };
   }
 
+  const calendarItems = news.filter((n) => n.isCalendarEvent);
+  const rssItems = news.filter((n) => !n.isCalendarEvent);
+  const hasStructuredCalendar = calendarItems.length > 0;
   const highImpact = news.filter((n) => n.impact === 'HIGH');
   const calendarHigh = highImpact.filter((n) => n.isCalendarEvent);
   const goldOrUsdHigh = highImpact.filter(
@@ -232,12 +271,19 @@ export function buildNewsConclusion(input: {
   const elevatedRisk = !highRisk && highImpact.length >= 1;
 
   const verdictTag = highRisk
-    ? 'HIGH EVENT RISK'
+    ? hasStructuredCalendar
+      ? 'HIGH EVENT RISK'
+      : 'HIGH RSS RISK · NO CALENDAR'
     : elevatedRisk
-      ? 'ELEVATED NEWS WATCH'
-      : 'CALM NEWS FLOW';
+      ? hasStructuredCalendar
+        ? 'ELEVATED NEWS WATCH'
+        : 'ELEVATED RSS · CALENDAR UNVERIFIED'
+      : hasStructuredCalendar
+        ? 'CALENDAR VERIFIED · CALM'
+        : 'RSS ONLY · CALENDAR UNVERIFIED';
 
-  const tone: ConclusionTone = highRisk ? 'negative' : elevatedRisk ? 'caution' : 'positive';
+  const tone: ConclusionTone =
+    highRisk ? 'negative' : elevatedRisk || !hasStructuredCalendar ? 'caution' : 'positive';
   const headlineLead = (goldOrUsdHigh[0] ?? highImpact[0] ?? news[0])?.title ?? '';
 
   return {
@@ -245,27 +291,40 @@ export function buildNewsConclusion(input: {
     title: 'Gold Macro & Economic Events Conclusion',
     verdictTag,
     tone,
-    summary: highRisk
-      ? `Trading conditions carry high news risk: ${goldOrUsdHigh.length} gold/USD high-impact item(s) and ${calendarHigh.length} major calendar release(s) are active on the wire.`
-      : elevatedRisk
-        ? `${highImpact.length} high-impact headline(s) are active — stay alert for sudden gold volatility around USD or yield headlines.`
-        : `No urgent high-impact gold catalysts detected across ${news.length} verified headlines; technical levels can guide decisions normally.`,
-    detected: `${news.length} verified wire item(s): ${highImpact.length} high-impact (${calendarHigh.length} calendar events). Headline tone: ${bullCount} bullish vs. ${bearCount} bearish. Top item: "${headlineLead}".`,
-    meaning: highRisk
-      ? 'Major US economic releases and central bank news regularly cause sharp gold whipsaws and widened spreads that override technical patterns temporarily.'
-      : 'Without an active macro shock, XAU/USD is more likely to respect structural support, resistance, and liquidity zones.',
-    keyPositive:
-      !highRisk
-        ? 'Macro news flow is relatively orderly, lowering surprise gap risk.'
-        : 'High-impact catalysts are surfaced transparently before you place an order.',
-    keyRisk: highRisk
-      ? 'Entering immediately before or during high-impact USD news risks stop-outs on both sides before a true direction settles.'
-      : 'Unscheduled geopolitical or central-bank headlines can still arrive without warning.',
-    nextAction: highRisk
-      ? 'Avoid opening new positions right into high-impact releases; wait 15–30 minutes after the release for structure to stabilize.'
-      : 'Monitor the Metals and Bonds filters alongside your H4/H1 technical plan.',
-    confidence: loadState === 'READY' || loadState === 'LOADED' ? 'HIGH' : 'MODERATE',
-    confidenceReason: `Evaluated ${news.length} live RSS and economic calendar items.`,
+    summary: !hasStructuredCalendar
+      ? `Only ${rssItems.length} RSS headline(s) are loaded with zero structured economic calendar events (${goldOrUsdHigh.length} high-impact USD/gold wire item(s)). Scheduled FOMC/CPI/NFP event risk has NOT been fully verified.`
+      : highRisk
+        ? `Trading conditions carry high verified event risk: ${calendarHigh.length} high-impact calendar release(s) and ${goldOrUsdHigh.length} gold/USD macro wire item(s) active.`
+        : elevatedRisk
+          ? `${highImpact.length} high-impact item(s) active alongside ${calendarItems.length} calendar release(s) — watch for USD/yield volatility.`
+          : `Structured calendar (${calendarItems.length} event(s)) and ${rssItems.length} RSS headline(s) show no imminent high-impact shock.`,
+    detected: `Scheduled calendar events: ${calendarItems.length} (${calendarHigh.length} high-impact) · RSS wire items: ${rssItems.length} (${bullCount} bullish vs ${bearCount} bearish). Lead: "${headlineLead}".`,
+    meaning: !hasStructuredCalendar
+      ? 'RSS news feeds do not contain full upcoming economic release schedules or consensus forecasts; relying solely on headlines can miss an upcoming FOMC/CPI/NFP drop.'
+      : highRisk
+        ? 'Major US economic releases and central bank news regularly cause sharp gold whipsaws and widened spreads.'
+        : 'Structured calendar + RSS wires show no scheduled shock blocking technical levels.',
+    keyPositive: hasStructuredCalendar
+      ? 'Scheduled economic releases and RSS commentary are tracked separately with Zambia CAT timestamps.'
+      : 'RSS headlines are strictly filtered for USD/XAU drivers and never disguised as scheduled calendar slots.',
+    keyRisk: !hasStructuredCalendar
+      ? 'Structured economic calendar data is unavailable — an unshown upcoming US data release could strike without warning.'
+      : highRisk
+        ? 'Entering immediately before or during high-impact USD releases risks whipsaw stop-outs.'
+        : 'Unscheduled geopolitical or central-bank comments can still trigger sudden spikes.',
+    contradiction: !hasStructuredCalendar
+      ? 'Structured economic calendar feed is MISSING (RSS headlines only) — upcoming release times, forecasts, and high-impact flags are unverified.'
+      : `${bullCount} bullish vs ${bearCount} bearish headlines create conflicting macro tone; do not treat headlines as trade triggers.`,
+    nextAction: !hasStructuredCalendar
+      ? 'Verify upcoming US economic calendar releases (Zambia CAT) externally before committing new XAU/USD risk.'
+      : highRisk
+        ? 'WAIT — avoid opening new positions right into scheduled high-impact releases; re-evaluate 15–30m after publication.'
+        : 'Cross-check technical confirmation alongside scheduled Zambia CAT release windows.',
+    finalDecision: 'WAIT',
+    confidence: !hasStructuredCalendar ? 'LOW' : loadState === 'READY' || loadState === 'LOADED' ? 'HIGH' : 'MODERATE',
+    confidenceReason: !hasStructuredCalendar
+      ? `Evaluated ${rssItems.length} RSS headline(s) ONLY — 0 structured calendar events loaded (event risk unverified).`
+      : `Evaluated ${calendarItems.length} calendar release(s) and ${rssItems.length} RSS headline(s).`,
   };
 }
 
@@ -335,6 +394,13 @@ export function buildSurveillanceConclusion(input: {
       !servicePaused && zoneDiagnostics.status === 'READY'
         ? 'Live entry-zone monitoring is synchronized with verified XAU/USD analytics (advisory only, never auto-trading).'
         : 'Diagnostic checks pinpoint exactly which alert channel or data requirement needs attention.',
+    contradiction: desktopBlocked
+      ? 'Desktop notification permission is blocked while in-app banners stay active.'
+      : servicePaused
+        ? 'Live feed is active but zone surveillance triggers are paused by user setting.'
+        : zoneProblem
+          ? zoneDiagnostics.diagnosticMessage
+          : 'Surveillance detects zone arrivals only; it does not evaluate closed-candle execution filters or broker risk.',
     keyRisk: desktopBlocked
       ? 'You could miss a key level arrival if you switch tabs while desktop notifications remain blocked.'
       : servicePaused
@@ -347,6 +413,7 @@ export function buildSurveillanceConclusion(input: {
         : urgentSetup
           ? 'Open Full Analysis to verify closed-candle confirmation before acting.'
           : 'Click TEST NOTIFICATION once per session to unlock Web Audio chimes.',
+    finalDecision: 'WAIT',
     confidence: zoneDiagnostics.status === 'READY' ? 'HIGH' : 'MODERATE',
     confidenceReason: 'Derived directly from live browser notification APIs and verified XAU/USD zone state.',
   };
@@ -369,8 +436,10 @@ export function buildAlertHistoryConclusion(input: {
       detected: '0 triggered alerts recorded.',
       meaning: 'You have a clean audit log ready to track which support and resistance levels actually get reached.',
       keyPositive: 'Simulated test alerts are always kept separate from real market triggers.',
+      contradiction: 'No historical alert triggers exist yet to confirm reaction frequency at current levels.',
       keyRisk: 'Without armed price alerts, important level tests can pass unnoticed.',
       nextAction: 'Arm alerts on the nearest XAU/USD support and resistance levels from the Dashboard.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: '0 triggered alert records available.',
     };
@@ -410,6 +479,11 @@ export function buildAlertHistoryConclusion(input: {
         ? 'When price hits the same support or resistance level repeatedly, that zone is either strongly defended or weakening ahead of an eventual breakout.'
         : 'Reviewing post-trigger price movement reveals whether alerts arrive with enough time to plan calm entries.',
     keyPositive: 'Live market events are strictly separated from simulated tests so performance tracking stays honest.',
+    contradiction: onlySimulated
+      ? `${simulatedCount} simulated test alert(s) exist, but 0 genuine live level touches have fired yet.`
+      : repeated.length > 0
+        ? `Recurring triggers at ${repeated[0][0]} can represent either holding absorption or impending breakout failure.`
+        : 'Past alert timestamps show historical touches rather than forward trade confirmation.',
     keyRisk:
       repeated.length > 0
         ? 'Repeated triggers at the same level can create alert fatigue or tempt premature entries before a breakout resolves.'
@@ -418,6 +492,7 @@ export function buildAlertHistoryConclusion(input: {
       repeated.length > 0
         ? 'Open the Accuracy & Validation tab to see whether these recurring triggers led to clean reactions or false breaks.'
         : 'Inspect the latest live trigger’s post-trigger movement and re-arm any key level still in play.',
+    finalDecision: 'WAIT',
     confidence: liveCount >= 5 ? 'HIGH' : liveCount > 0 ? 'MODERATE' : 'LOW',
     confidenceReason: `Based on ${liveCount} real market alert record(s) (${simulatedCount} simulated excluded from market conclusions).`,
   };
@@ -439,8 +514,13 @@ export function buildAccuracyValidationConclusion(
       detected: `${summary.totalRecords} live snapshot(s), ${summary.evaluatedRecords} evaluated, ${summary.pendingRecords} pending, ${summary.simulatedExcludedCount} simulated excluded.`,
       meaning: 'You need completed post-alert candle windows to measure whether alerts genuinely help you find good trades.',
       keyPositive: 'Zero simulated alerts contaminate your live accuracy statistics.',
+      contradiction:
+        summary.pendingRecords > 0
+          ? `${summary.pendingRecords} live alert(s) have not yet reached their ${summary.windowHours}h closed-bar evaluation window.`
+          : 'No completed live alert outcomes exist to validate hit rate yet.',
       keyRisk: 'Judging alert quality without evaluated outcomes leads to unverified tweaks.',
       nextAction: 'Keep real alerts armed and return once at least 10–30 live alerts complete their evaluation window.',
+      finalDecision: 'WAIT',
       confidence: 'INSUFFICIENT_DATA',
       confidenceReason: '0 completed live alert evaluations.',
     };
@@ -464,6 +544,9 @@ export function buildAccuracyValidationConclusion(
       ? 'Alerts are firing near meaningful turning points rather than random noise.'
       : 'Too many alerts are firing without clean follow-through, which suggests tightening zone or confirmation criteria.',
     keyPositive: `${summary.simulatedExcludedCount} simulated test(s) were automatically excluded so only real market outcomes are measured.`,
+    contradiction: smallSample
+      ? `Sample size is small (${summary.evaluatedRecords} < 20 alerts), so accuracy percentages carry statistical noise.`
+      : `${summary.falseAlertCount} false alert(s) still occurred despite historical filter rules.`,
     keyRisk: smallSample
       ? `Only ${summary.evaluatedRecords} live alert(s) have completed — percentages can shift sharply until sample size grows.`
       : `${summary.falseAlertCount} false alert(s) and ${summary.missedOpportunityCount} missed setup(s) occurred in this window.`,
@@ -471,6 +554,7 @@ export function buildAccuracyValidationConclusion(
       summary.proposedImprovements.length > 0
         ? `Review the ${summary.proposedImprovements.length} proposed parameter improvement(s) listed below.`
         : 'Continue logging live alert outcomes across different market regimes.',
+    finalDecision: 'WAIT',
     confidence: smallSample ? 'LOW' : summary.evaluatedRecords >= 30 ? 'HIGH' : 'MODERATE',
     confidenceReason: `Measured across ${summary.evaluatedRecords} completed live alert snapshots.`,
     dataStatusNote: smallSample ? 'Preliminary sample (<20 evaluated alerts).' : null,
@@ -508,6 +592,11 @@ export function buildSettingsDiagnosticsConclusion(input: {
       ? 'Analytical engines have verified market data and your workspace changes are saved automatically with zero subscription fees.'
       : 'Stale or missing market feeds cause analytical conclusions to downgrade to WAIT to protect you from outdated levels.',
     keyPositive: 'Zero paid cloud databases, zero AI API charges, and strict daily rate-limit protection remain enforced.',
+    contradiction: critical
+      ? 'REST market connection is currently degraded or unavailable.'
+      : !storageActive
+        ? 'Browser storage persistence is disabled or unavailable.'
+        : 'REST polling updates on interval boundaries; compare live broker execution quotes separately.',
     keyRisk: !storageActive
       ? 'Browser storage is unavailable; refreshing the page will clear paper trades and alerts unless exported.'
       : critical
@@ -516,7 +605,8 @@ export function buildSettingsDiagnosticsConclusion(input: {
     nextAction: critical
       ? 'Run the REST Diagnostic check below to inspect upstream HTTP status and rate limits.'
       : 'Export periodic Strategy Lab JSON backups and CSV trade logs to preserve your research history.',
-    confidence: 'HIGH',
+    finalDecision: 'WAIT',
+    confidence: healthy ? 'HIGH' : 'MODERATE',
     confidenceReason: 'Direct runtime telemetry from REST status and browser storage checks.',
   };
 }
@@ -554,11 +644,15 @@ export function buildBackupRecoveryConclusion(input: {
       'Browser localStorage data (strategies, paper trades, alerts, risk preferences, and manual S&R levels) is not pushed to GitHub — external JSON backups are your sole durable copy across browser clears or new devices.',
     keyPositive:
       'Backups exclude API keys and secrets automatically, validate SHA/integrity checksums on import, and capture a safety snapshot before restoring.',
+    contradiction: neverBackedUp
+      ? `${totalRecords} active local records exist with zero downloaded external backup copies.`
+      : 'Browser storage metadata cannot guarantee an off-device copy still exists on your disk.',
     keyRisk:
       'Clearing site data or switching browsers without a downloaded .json backup file will permanently erase local strategies and trade history.',
     nextAction: neverBackedUp || needsBackupWarning
       ? 'Click Create Full Backup and Download Backup (.json) to save an off-browser copy right now.'
       : 'Keep your downloaded JSON backup outside the browser and test selective/full restore before major workspace edits.',
+    finalDecision: 'WAIT',
     confidence: 'HIGH',
     confidenceReason: 'Direct inventory across all registered localStorage persistence modules.',
   };

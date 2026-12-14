@@ -22,6 +22,7 @@ import {
 import { useArgonStore } from '../../store/useArgonStore';
 import { TIMEFRAME_SPECS } from '../../types/argon';
 import { formatRawPrice } from '../../engine/calculations';
+import { evaluateMarketDataAlignment } from '../../engine/marketSnapshot';
 import { deriveMarketApiStatus } from '../../utils/safeData';
 import { formatZambiaCat } from '../../utils/timezone';
 
@@ -133,6 +134,8 @@ export function DataSourcesStatusPanel() {
   const selectedTimeframe = useArgonStore((s) => s.selectedTimeframe);
   const seriesCache = useArgonStore((s) => s.seriesCache);
   const instruments = useArgonStore((s) => s.instruments);
+  const riskSettings = useArgonStore((s) => s.riskSettings);
+  const updateRiskSettings = useArgonStore((s) => s.updateRiskSettings);
   const fetchProviderStatus = useArgonStore((s) => s.fetchProviderStatus);
   const refreshPrimaryXau = useArgonStore((s) => s.refreshPrimaryXau);
 
@@ -154,6 +157,34 @@ export function DataSourcesStatusPanel() {
 
   const currentInterval = TIMEFRAME_SPECS[selectedTimeframe].apiInterval;
   const currentSeries = seriesCache[`${selectedSymbol}_${currentInterval}`];
+
+  const feedAlignment = useMemo(() => {
+    const latestCandle = currentSeries?.candles?.length
+      ? currentSeries.candles[currentSeries.candles.length - 1]
+      : null;
+    const primaryPrice = latestCandle?.close ?? connectionState.latestClose ?? null;
+    return evaluateMarketDataAlignment({
+      symbol: selectedSymbol,
+      primarySource: 'Twelve Data REST',
+      primaryPrice,
+      primaryTimestampUtc: latestCandle?.datetimeUtc ?? null,
+      primaryTimestampCat: latestCandle?.timestamp
+        ? formatZambiaCat(latestCandle.timestamp, false)
+        : null,
+      latestCandleIsComplete: latestCandle ? latestCandle.isComplete !== false : null,
+      secondarySource: 'MetalflowAPI (Standby)',
+      secondaryPrice:
+        selectedSymbol === 'XAU/USD' && typeof metalflow?.goldReferencePrice === 'number'
+          ? metalflow.goldReferencePrice
+          : null,
+      secondaryTimestampUtc: metalflow?.goldQuoteTimestampUtc ?? null,
+      secondaryDelaySeconds: metalflow?.delaySeconds ?? null,
+      externalBrokerSource: riskSettings.externalBrokerLabel ?? 'MT5 Broker Reference',
+      externalBrokerPrice:
+        selectedSymbol === 'XAU/USD' ? riskSettings.externalBrokerPrice ?? null : null,
+      thresholdPrice: riskSettings.brokerDiscrepancyThreshold ?? 5.0,
+    });
+  }, [currentSeries, connectionState.latestClose, selectedSymbol, metalflow, riskSettings]);
 
   const loadRestDiagnostics = useCallback(
     async (opts?: { runAuth?: boolean; probeInstruments?: boolean }) => {
@@ -503,46 +534,55 @@ export function DataSourcesStatusPanel() {
         </div>
       </div>
 
-      {/* Explicit Dual-Provider Distinction: Price, UTC/CAT Timestamp & Delay Separation */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] font-mono">
-        <div className="rounded-lg border border-[#11CDEF]/30 bg-[#090D1A] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <span className="text-[10px] font-bold uppercase text-[#11CDEF] mr-1.5">
+      {/* Explicit Dual-Provider & MT5 Broker Alignment (Strictly Separate, Never Blended) */}
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-2 text-[11px] font-mono">
+        <div className="rounded-lg border border-[#11CDEF]/30 bg-[#090D1A] px-3 py-2 flex flex-col justify-between gap-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase text-[#11CDEF]">
               Twelve Data (Primary REST)
             </span>
+            <span
+              className={`text-[9px] font-bold px-1.5 py-0.5 rounded border ${
+                feedAlignment.primaryCandleStatus === 'COMPLETED'
+                  ? 'border-[#00E676]/35 bg-[#00E676]/10 text-[#00E676]'
+                  : feedAlignment.primaryCandleStatus === 'FORMING'
+                    ? 'border-[#FFD700]/35 bg-[#FFD700]/10 text-[#FFD700]'
+                    : 'border-[#334155] text-[#94A3B8]'
+              }`}
+            >
+              BAR: {feedAlignment.primaryCandleStatus}
+            </span>
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[#CBD5E1]">
               {selectedSymbol}:{' '}
               <strong className="text-[#F8FAFC]">
-                {currentSeries?.candles?.length
-                  ? formatRawPrice(
-                      currentSeries.candles[currentSeries.candles.length - 1].close,
-                      currentInstrument?.decimalPlaces ?? 2
-                    )
-                  : connectionState.latestClose !== null
-                    ? formatRawPrice(
-                        connectionState.latestClose,
-                        currentInstrument?.decimalPlaces ?? 2
-                      )
-                    : 'Unavailable'}
+                {feedAlignment.primaryPrice !== null
+                  ? formatRawPrice(feedAlignment.primaryPrice, currentInstrument?.decimalPlaces ?? 2)
+                  : 'Unavailable'}
               </strong>
             </span>
-          </div>
-          <div className="text-[10px] text-[#94A3B8] tabular-nums">
-            {currentSeries?.candles?.length
-              ? `${currentSeries.candles[currentSeries.candles.length - 1].datetimeUtc ?? '—'} UTC (${formatZambiaCat(currentSeries.candles[currentSeries.candles.length - 1].timestamp, false)})`
-              : lastUpdateTimeStr}{' '}
-            ·{' '}
-            {typeof twelveData?.delaySeconds === 'number' && twelveData.delaySeconds > 60
-              ? `DELAYED (${twelveData.delaySeconds}s)`
-              : '0s plan delay'}
+            <span className="text-[10px] text-[#94A3B8] tabular-nums">
+              {currentSeries?.candles?.length
+                ? `${currentSeries.candles[currentSeries.candles.length - 1].datetimeUtc ?? '—'} UTC (${formatZambiaCat(currentSeries.candles[currentSeries.candles.length - 1].timestamp, false)})`
+                : lastUpdateTimeStr}
+            </span>
           </div>
         </div>
 
-        <div className="rounded-lg border border-[#FFD700]/30 bg-[#090D1A] px-3 py-2 flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <span className="text-[10px] font-bold uppercase text-[#FFD700] mr-1.5">
+        <div className="rounded-lg border border-[#FFD700]/30 bg-[#090D1A] px-3 py-2 flex flex-col justify-between gap-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase text-[#FFD700]">
               MetalflowAPI (Standby · Not Mixed)
             </span>
+            {feedAlignment.feedDiffPrice !== null && (
+              <span className="text-[10px] text-[#94A3B8] tabular-nums">
+                Δ {feedAlignment.feedDiffPrice >= 0 ? '+' : ''}
+                {feedAlignment.feedDiffPrice.toFixed(2)}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-[#CBD5E1]">
               XAU/USD Ref:{' '}
               <strong className="text-[#F8FAFC]">
@@ -551,20 +591,80 @@ export function DataSourcesStatusPanel() {
                   : 'Unavailable'}
               </strong>
             </span>
+            <span className="text-[10px] text-[#FFD700] tabular-nums">
+              {metalflow?.goldQuoteTimestampUtc
+                ? `${metalflow.goldQuoteTimestampUtc.slice(0, 16).replace('T', ' ')} UTC`
+                : 'No ref timestamp'}{' '}
+              ·{' '}
+              {typeof metalflow?.delaySeconds === 'number' && metalflow.delaySeconds > 60
+                ? `DELAYED (${(metalflow.delaySeconds / 3600).toFixed(1)}h)`
+                : metalflow?.plan === 'free'
+                  ? 'Free Spot/Daily'
+                  : 'Standby'}
+            </span>
           </div>
-          <div className="text-[10px] text-[#FFD700] tabular-nums">
-            {metalflow?.goldQuoteTimestampUtc
-              ? `${metalflow.goldQuoteTimestampUtc.slice(0, 16).replace('T', ' ')} UTC (${formatZambiaCat(metalflow.goldQuoteTimestampUtc, false)})`
-              : 'No ref timestamp'}{' '}
-            ·{' '}
-            {typeof metalflow?.delaySeconds === 'number' && metalflow.delaySeconds > 60
-              ? `DELAYED DATA (${(metalflow.delaySeconds / 3600).toFixed(1)}h / ${metalflow.delaySeconds}s lag)`
-              : metalflow?.plan === 'free'
-                ? 'Free Plan (Daily/Spot only)'
-                : 'Standby'}
+        </div>
+
+        <div className="rounded-lg border border-[#283548] bg-[#090D1A] px-3 py-2 flex flex-col justify-between gap-1">
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase text-[#CBD5E1]">
+              {feedAlignment.externalBrokerSource} (Comparison)
+            </span>
+            {feedAlignment.brokerDiffPrice !== null && (
+              <span
+                className={`text-[10px] font-bold tabular-nums ${
+                  feedAlignment.hasBrokerDiscrepancyWarning ? 'text-[#FF3366]' : 'text-[#00E676]'
+                }`}
+              >
+                Spread: {feedAlignment.brokerDiffPrice >= 0 ? '+' : ''}
+                {feedAlignment.brokerDiffPrice.toFixed(2)} (Max ±${feedAlignment.thresholdPrice.toFixed(2)})
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            <input
+              type="number"
+              step="0.01"
+              placeholder="MT5 Quote e.g. 3705.20"
+              aria-label="External MT5 broker quote"
+              value={riskSettings.externalBrokerPrice ?? ''}
+              onChange={(e) => {
+                const v = e.target.value.trim();
+                void updateRiskSettings({
+                  externalBrokerPrice: v === '' ? undefined : Number(v),
+                });
+              }}
+              className="w-full h-7 px-2 rounded bg-[#111827] border border-[#283548] text-[11px] font-mono text-[#F8FAFC] focus:outline-none focus:border-[#11CDEF]"
+            />
+            <input
+              type="number"
+              step="0.5"
+              min="0.5"
+              title="Discrepancy threshold ($)"
+              aria-label="Feed discrepancy threshold"
+              value={riskSettings.brokerDiscrepancyThreshold ?? 5.0}
+              onChange={(e) =>
+                void updateRiskSettings({
+                  brokerDiscrepancyThreshold: Math.max(0.5, Number(e.target.value) || 5.0),
+                })
+              }
+              className="w-20 h-7 px-2 rounded bg-[#111827] border border-[#283548] text-[11px] font-mono text-[#FFD700] focus:outline-none focus:border-[#FFD700]"
+            />
           </div>
         </div>
       </div>
+
+      {feedAlignment.hasAnyWarning && feedAlignment.warningMessage && (
+        <div className="flex items-start gap-2 px-3 py-2 rounded-lg bg-[#FFD700]/10 border border-[#FFD700]/40 text-[11px] text-[#FDE68A]">
+          <AlertTriangle className="w-4 h-4 text-[#FFD700] shrink-0 mt-0.5" />
+          <div>
+            <strong className="text-[#FFD700] font-mono uppercase mr-1.5">
+              Feed Alignment Warning:
+            </strong>
+            <span>{feedAlignment.warningMessage}</span>
+          </div>
+        </div>
+      )}
 
       {/* Non-Intrusive Auth / Rate Limit Notification Bar */}
       {hasProviderNotice && (

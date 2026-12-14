@@ -738,47 +738,106 @@ export function DashboardScreen() {
 
                 {/* Conditional Setup Reference Geometry */}
                 {state.activeScenario && (
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 bg-[#090D1A] border border-[#1E293B] rounded-lg p-3">
-                    <div>
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B] block">
-                        {state.decision === 'WAIT'
-                          ? 'Conditional Entry Zones'
-                          : `${state.decision} Entry Zone`}
-                      </span>
-                      {state.decision === 'WAIT' &&
-                      state.bullishScenario &&
-                      state.bearishScenario ? (
-                        <div className="mt-1 space-y-0.5 font-mono tabular-nums text-[11px]">
-                          <div className="text-[#00E676]">
-                            Long {formatRawPrice(state.bullishScenario.entryZoneMin, dp)}–
-                            {formatRawPrice(state.bullishScenario.entryZoneMax, dp)}
-                          </div>
-                          <div className="text-[#FF3366]">
-                            Short {formatRawPrice(state.bearishScenario.entryZoneMin, dp)}–
-                            {formatRawPrice(state.bearishScenario.entryZoneMax, dp)}
-                          </div>
+                  <div className="space-y-2.5 bg-[#090D1A] border border-[#1E293B] rounded-lg p-3">
+                    {/* 4-Stage Decision Readiness Separation */}
+                    {state.decisionReadiness && (
+                      <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 pb-2.5 border-b border-[#1E293B] text-[10px] font-mono">
+                        <div>
+                          <span className="text-[#64748B] block">1. DIRECTIONAL BIAS</span>
+                          <span className="text-[#CBD5E1] font-bold">
+                            {state.decisionReadiness.directionalBias}
+                          </span>
                         </div>
-                      ) : (
-                        <div className="mt-1 font-mono font-bold tabular-nums text-[#F8FAFC]">
-                          {formatRawPrice(state.activeScenario.entryZoneMin, dp)}–
-                          {formatRawPrice(state.activeScenario.entryZoneMax, dp)}
+                        <div>
+                          <span className="text-[#64748B] block">2. SETUP FORMATION</span>
+                          <span className="text-[#CBD5E1] font-bold">
+                            {state.decisionReadiness.setupFormation}
+                          </span>
                         </div>
-                      )}
-                    </div>
+                        <div>
+                          <span className="text-[#64748B] block">3. ENTRY CONFIRMATION</span>
+                          <span
+                            className={
+                              state.decisionReadiness.entryConfirmation === 'CONFIRMED'
+                                ? 'text-[#00E676] font-bold'
+                                : state.decisionReadiness.entryConfirmation === 'CONFLICTING'
+                                  ? 'text-[#FF3366] font-bold'
+                                  : 'text-[#FFD700] font-bold'
+                            }
+                          >
+                            {state.decisionReadiness.entryConfirmation}
+                          </span>
+                        </div>
+                        <div>
+                          <span className="text-[#64748B] block">4. EXECUTION READINESS</span>
+                          <span
+                            className={
+                              state.decisionReadiness.executionReadiness === 'EXECUTABLE_BUY' ||
+                              state.decisionReadiness.executionReadiness === 'EXECUTABLE_SELL'
+                                ? 'text-[#00E676] font-bold'
+                                : 'text-[#FFD700] font-bold'
+                            }
+                          >
+                            {state.decisionReadiness.executionReadiness.replace(/_/g, ' ')}
+                          </span>
+                        </div>
+                      </div>
+                    )}
 
-                    <div>
-                      <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B] block">
-                        Risk &amp; Targets
-                      </span>
-                      <div className="mt-1 font-mono tabular-nums text-[11px] text-[#CBD5E1]">
-                        SL {formatRawPrice(state.activeScenario.stopLoss, dp)} · TP1{' '}
-                        {formatRawPrice(state.activeScenario.tp1, dp)} (
-                        {state.activeScenario.riskRewardTp1.toFixed(2)}R)
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B] block">
+                          {state.decision === 'WAIT'
+                            ? 'Conditional Entry Zones'
+                            : `${state.decision} Entry Zone`}
+                        </span>
+                        {state.decision === 'WAIT' &&
+                        state.bullishScenario &&
+                        state.bearishScenario ? (
+                          <div className="mt-1 space-y-0.5 font-mono tabular-nums text-[11px]">
+                            <div className="text-[#00E676]">
+                              Long {formatRawPrice(state.bullishScenario.entryZoneMin, dp)}–
+                              {formatRawPrice(state.bullishScenario.entryZoneMax, dp)}
+                            </div>
+                            <div className="text-[#FF3366]">
+                              Short {formatRawPrice(state.bearishScenario.entryZoneMin, dp)}–
+                              {formatRawPrice(state.bearishScenario.entryZoneMax, dp)}
+                            </div>
+                          </div>
+                        ) : (
+                          <div className="mt-1 font-mono font-bold tabular-nums text-[#F8FAFC]">
+                            {formatRawPrice(state.activeScenario.entryZoneMin, dp)}–
+                            {formatRawPrice(state.activeScenario.entryZoneMax, dp)}
+                          </div>
+                        )}
+                        <div className="text-[10px] font-mono tabular-nums text-[#11CDEF] mt-1">
+                          Calc Entry Ref: {formatRawPrice(state.activeScenario.entryReferencePrice, dp)}
+                        </div>
                       </div>
-                      <div className="text-[11px] text-[#94A3B8] truncate mt-0.5">
-                        {state.invalidationSummary}
+
+                      <div>
+                        <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B] block">
+                          Risk &amp; Targets (From Calc Entry)
+                        </span>
+                        <div className="mt-1 font-mono tabular-nums text-[11px] text-[#CBD5E1]">
+                          SL {formatRawPrice(state.activeScenario.stopLoss, dp)} · TP1{' '}
+                          {formatRawPrice(state.activeScenario.tp1, dp)} (
+                          {state.activeScenario.riskRewardTp1.toFixed(2)}R)
+                        </div>
+                        {(state.activeScenario.riskRewardAtSpot !== null &&
+                          state.activeScenario.riskRewardAtSpot !== undefined) && (
+                          <div className="text-[10px] font-mono tabular-nums text-[#FFD700] mt-0.5">
+                            At Current Spot: {state.activeScenario.riskRewardAtSpot.toFixed(2)}R to TP1
+                            {state.activeScenario.invalidationRiskRewardAtSpot !== null &&
+                            state.activeScenario.invalidationRiskRewardAtSpot !== undefined
+                              ? ` (${state.activeScenario.invalidationRiskRewardAtSpot.toFixed(2)}R vs Invalid.)`
+                              : ''}
+                          </div>
+                        )}
+                        <div className="text-[11px] text-[#94A3B8] truncate mt-0.5">
+                          {state.invalidationSummary}
+                        </div>
                       </div>
-                    </div>
 
                     <div className="flex flex-col justify-between gap-2">
                       <div>
@@ -800,6 +859,12 @@ export function DashboardScreen() {
                         Calculate Lot Size →
                       </button>
                     </div>
+                    </div>
+                    {state.activeScenario.obstructingZoneWarning && (
+                      <div className="text-[11px] font-medium text-[#FFD700] border-t border-[#1E293B] pt-2">
+                        Barrier Notice: {state.activeScenario.obstructingZoneWarning}
+                      </div>
+                    )}
                   </div>
                 )}
 

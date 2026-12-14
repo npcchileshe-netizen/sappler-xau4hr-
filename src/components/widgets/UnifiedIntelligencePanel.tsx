@@ -489,6 +489,14 @@ export function UnifiedIntelligencePanel({ compactDefault = false }: UnifiedInte
                   SELL {formatRawPrice(ts.bearishScenario.entryZoneMin, dp)}–
                   {formatRawPrice(ts.bearishScenario.entryZoneMax, dp)}
                 </div>
+                <div className="text-[10px] font-mono tabular-nums text-[#94A3B8] mt-0.5">
+                  Ref {formatRawPrice(activeScenario.entryReferencePrice, dp)} ·{' '}
+                  {activeScenario.riskRewardTp1.toFixed(2)}R
+                  {activeScenario.riskRewardAtSpot !== null &&
+                  activeScenario.riskRewardAtSpot !== undefined
+                    ? ` (Spot ${activeScenario.riskRewardAtSpot.toFixed(2)}R)`
+                    : ''}
+                </div>
               </>
             ) : (
               <>
@@ -497,10 +505,16 @@ export function UnifiedIntelligencePanel({ compactDefault = false }: UnifiedInte
                   {formatRawPrice(activeScenario.entryZoneMax, dp)}
                 </div>
                 <div className="text-[11px] font-mono tabular-nums text-[#94A3B8]">
-                  SL {formatRawPrice(activeScenario.stopLoss, dp)} · TP1{' '}
+                  Ref {formatRawPrice(activeScenario.entryReferencePrice, dp)} · SL{' '}
+                  {formatRawPrice(activeScenario.stopLoss, dp)} · TP1{' '}
                   {formatRawPrice(activeScenario.tp1, dp)} ({activeScenario.riskRewardTp1.toFixed(2)}R)
                 </div>
               </>
+            )}
+            {activeScenario.obstructingZoneWarning && (
+              <div className="text-[10px] font-semibold text-[#FFD700] mt-0.5 leading-snug">
+                {activeScenario.obstructingZoneWarning}
+              </div>
             )}
           </div>
 
@@ -518,7 +532,7 @@ export function UnifiedIntelligencePanel({ compactDefault = false }: UnifiedInte
 
           <div>
             <div className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
-              Verified News Risk (4-Tier)
+              Economic Event Risk
             </div>
             <div
               className={`text-xs font-mono font-extrabold mt-1 truncate ${
@@ -526,17 +540,22 @@ export function UnifiedIntelligencePanel({ compactDefault = false }: UnifiedInte
                   ? 'text-[#FF3366]'
                   : ts.newsRisk.regime === 'HIGH_IMPACT_APPROACHING' ||
                       ts.newsRisk.regime === 'ELEVATED_VOLATILITY' ||
-                      ts.newsRisk.riskLevel === 'ELEVATED'
+                      ts.newsRisk.riskLevel === 'ELEVATED' ||
+                      !ts.newsRisk.hasStructuredCalendar
                     ? 'text-[#FFD700]'
                     : 'text-[#00E676]'
               }`}
             >
-              {ts.newsRisk.regimeLabel ?? ts.newsRisk.riskLevel}
+              {ts.newsRisk.hasStructuredCalendar
+                ? ts.newsRisk.regimeLabel ?? ts.newsRisk.riskLevel
+                : 'CALENDAR UNVERIFIED (RSS ONLY)'}
             </div>
             <div className="text-[11px] text-[#94A3B8] truncate">
-              {ts.newsRisk.executionPosture
-                ? ts.newsRisk.executionPosture.replace(/_/g, ' ')
-                : `${ts.newsRisk.scheduledEvents.length} macro · ${ts.newsRisk.breakingNews.length} wire`}
+              {!ts.newsRisk.hasStructuredCalendar
+                ? `${ts.newsRisk.breakingNews.length} RSS headline(s) · no scheduled calendar`
+                : ts.newsRisk.executionPosture
+                  ? ts.newsRisk.executionPosture.replace(/_/g, ' ')
+                  : `${ts.newsRisk.scheduledEvents.length} macro · ${ts.newsRisk.breakingNews.length} wire`}
             </div>
           </div>
 

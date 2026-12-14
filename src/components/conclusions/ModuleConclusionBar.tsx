@@ -66,10 +66,16 @@ export interface ModuleConclusionBarProps {
   className?: string;
 }
 
+function decisionBadgeStyle(decision: 'BUY' | 'SELL' | 'WAIT'): string {
+  if (decision === 'BUY') return 'bg-[#00E676]/15 text-[#00E676] border-[#00E676]/40';
+  if (decision === 'SELL') return 'bg-[#FF3366]/15 text-[#FF3366] border-[#FF3366]/40';
+  return 'bg-[#FFD700]/15 text-[#FFD700] border-[#FFD700]/40';
+}
+
 /**
- * Compact verdict bar with one-click expand revealing the complete 6-part
- * plain-English analytical breakdown (Detected, Meaning, Positive, Risk,
- * Recommended Next Action, and Evidence Confidence).
+ * Compact verdict bar with one-click expand revealing the complete analytical
+ * breakdown (Final Decision, Key Finding, Supporting Evidence, Main Contradiction,
+ * Trading Implication, Next Action, Key Positive, Key Risk, and Confidence).
  */
 export function ModuleConclusionBar({
   conclusion,
@@ -86,7 +92,7 @@ export function ModuleConclusionBar({
       data-conclusion-module={conclusion.moduleId}
       className={`rounded-xl border ${colors.border} bg-[#0B1120] overflow-hidden ${className}`}
     >
-      {/* Verdict Header Row + Always-Visible 4-Part Conclusion */}
+      {/* Verdict Header Row + Always-Visible Key Finding + Final Decision */}
       <div
         className={`${compact ? 'px-3.5 py-2.5' : 'px-4 py-3'} flex flex-col sm:flex-row sm:items-start justify-between gap-2.5`}
       >
@@ -100,6 +106,16 @@ export function ModuleConclusionBar({
               className={`font-mono font-extrabold text-[10px] tracking-wide px-1.5 py-0.5 rounded border ${colors.tagBg} ${colors.tagText}`}
             >
               {conclusion.verdictTag}
+            </span>
+            <span aria-hidden="true" className="text-[#475569]">
+              ·
+            </span>
+            <span
+              className={`font-mono font-extrabold text-[10px] tracking-wide px-1.5 py-0.5 rounded border ${decisionBadgeStyle(
+                conclusion.finalDecision
+              )}`}
+            >
+              FINAL: {conclusion.finalDecision}
             </span>
             <span aria-hidden="true" className="text-[#475569]">
               ·
@@ -132,15 +148,22 @@ export function ModuleConclusionBar({
         </button>
       </div>
 
-      {/* Always-Visible Supporting Evidence, Trading Implication, and Next Action */}
+      {/* Always-Visible Supporting Evidence, Main Contradiction, Trading Implication, and Next Action */}
       <div
-        className={`${compact ? 'px-3.5 py-2.5' : 'px-4 py-3'} border-t border-[#1E293B] bg-[#090D1A]/75 grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs`}
+        className={`${compact ? 'px-3.5 py-2.5' : 'px-4 py-3'} border-t border-[#1E293B] bg-[#090D1A]/75 grid grid-cols-1 md:grid-cols-2 xl:grid-cols-4 gap-2.5 text-xs`}
       >
         <div className="space-y-0.5">
           <div className="text-[10px] font-bold uppercase tracking-wider text-[#94A3B8]">
             Supporting Evidence
           </div>
           <p className="text-[#CBD5E1] leading-relaxed">{conclusion.detected}</p>
+        </div>
+
+        <div className="space-y-0.5">
+          <div className="text-[10px] font-bold uppercase tracking-wider text-[#FB923C]">
+            Main Contradiction / Uncertainty
+          </div>
+          <p className="text-[#FDE68A] leading-relaxed">{conclusion.contradiction}</p>
         </div>
 
         <div className="space-y-0.5">

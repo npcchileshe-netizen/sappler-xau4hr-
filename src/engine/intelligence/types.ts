@@ -824,6 +824,9 @@ export interface DirectionalSetupScenario {
   readonly riskRewardTp1: number;
   readonly riskRewardTp2: number;
   readonly riskRewardTp3: number | null;
+  readonly riskRewardAtSpot?: number | null;
+  readonly invalidationRiskRewardAtSpot?: number | null;
+  readonly obstructingZoneWarning?: string | null;
   readonly invalidationLevel: number;
   readonly invalidationReason: string;
   readonly isExtendedOrLate: boolean;
@@ -873,9 +876,17 @@ export type NewsExecutionPosture =
   | 'REDUCE_EXPOSURE'
   | 'AVOID_EXECUTION';
 
+export type NewsCalendarStatus =
+  | 'VERIFIED_CALENDAR'
+  | 'RSS_ONLY_UNVERIFIED_CALENDAR'
+  | 'UNAVAILABLE';
+
 export interface NewsRiskAssessment {
   readonly hasVerifiedData: boolean;
   readonly newsUnavailableBanner: boolean;
+  readonly calendarStatus?: NewsCalendarStatus;
+  readonly hasStructuredCalendar?: boolean;
+  readonly calendarStatusMessage?: string;
   readonly filteredOutCount: number;
   readonly freshnessLabel: string;
   readonly riskLevel: 'LOW' | 'ELEVATED' | 'HIGH';
@@ -1103,6 +1114,18 @@ export interface TradeSetupEvaluation {
   readonly nextMoveToWatch: string;
   readonly secondaryWatchItems: ReadonlyArray<string>;
   readonly nonExecutionDisclaimer: string;
+  readonly decisionReadiness?: {
+    readonly directionalBias: MarketBias;
+    readonly setupFormation: 'READY' | 'FORMING' | 'NONE';
+    readonly entryConfirmation: 'CONFIRMED' | 'PENDING' | 'CONFLICTING' | 'UNLOADED';
+    readonly executionReadiness:
+      | 'EXECUTABLE_BUY'
+      | 'EXECUTABLE_SELL'
+      | 'WAIT_CONFIRMATION_INCOMPLETE'
+      | 'WAIT_BLOCKED';
+    readonly summary: string;
+    readonly blockers: ReadonlyArray<string>;
+  };
   readonly stageBriefs: ReadonlyArray<StageBriefItem>;
   readonly evidence: ReadonlyArray<EvidenceItem>;
   readonly limitations: ReadonlyArray<string>;

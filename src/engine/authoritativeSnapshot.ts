@@ -19,6 +19,7 @@ import type {
   OpportunityClassification,
   StructureRegime,
   StructuredElevenPointRecommendation,
+  TradeSetupEvaluation,
   UnifiedSRTierLevel,
   WaitDiagnosis,
 } from './intelligence/types';
@@ -144,6 +145,8 @@ export interface AuthoritativeDashboardState {
     readonly scheduledCount: number;
     readonly breakingCount: number;
     readonly isUnavailable: boolean;
+    readonly hasStructuredCalendar: boolean;
+    readonly calendarStatusMessage: string | null;
     readonly freshnessLabel: string;
   };
 
@@ -152,6 +155,7 @@ export interface AuthoritativeDashboardState {
   readonly mainRisk: string;
   readonly invalidationSummary: string;
   readonly nextMoveToWatch: string;
+  readonly decisionReadiness: NonNullable<TradeSetupEvaluation['decisionReadiness']> | null;
   readonly mtfDisagreement: MtfDisagreementAnalysis | null;
   readonly waitDiagnosis: WaitDiagnosis | null;
   readonly elevenPoint: StructuredElevenPointRecommendation | null;
@@ -823,6 +827,10 @@ export function buildAuthoritativeDashboardState(
         scheduledCount: ensureArray(newsRisk?.scheduledEvents).length,
         breakingCount: ensureArray(newsRisk?.breakingNews).length,
         isUnavailable: !newsRisk || Boolean(newsRisk.newsUnavailableBanner),
+        hasStructuredCalendar: Boolean(newsRisk?.hasStructuredCalendar),
+        calendarStatusMessage:
+          newsRisk?.calendarStatusMessage ??
+          'Structured high-impact calendar is unverified (RSS headlines only).',
         freshnessLabel: newsRisk?.freshnessLabel ?? 'Unavailable',
       },
 
@@ -830,6 +838,7 @@ export function buildAuthoritativeDashboardState(
       mainRisk: ts.riskAssessment?.mainRisk ?? 'Exercise standard risk discipline.',
       invalidationSummary: ts.invalidationSummary ?? 'See structural invalidation level.',
       nextMoveToWatch: ts.nextMoveToWatch ?? 'Await closed-candle confirmation.',
+      decisionReadiness: ts.decisionReadiness ?? null,
       mtfDisagreement: mtf?.disagreementAnalysis ?? null,
       waitDiagnosis: ts.waitDiagnosis ?? null,
       elevenPoint: ts.elevenPointRecommendation ?? null,
@@ -1038,6 +1047,9 @@ export function buildAuthoritativeDashboardState(
         scheduledCount: 0,
         breakingCount: 0,
         isUnavailable: true,
+        hasStructuredCalendar: false,
+        calendarStatusMessage:
+          'Structured economic calendar is unavailable in legacy fallback mode.',
         freshnessLabel: 'Legacy mode — inspect News screen',
       },
 
@@ -1045,6 +1057,7 @@ export function buildAuthoritativeDashboardState(
       mainRisk: report.tradeIdea.keyRisks,
       invalidationSummary: fo.invalidationCondition,
       nextMoveToWatch: fo.finalInstructionOneSentence,
+      decisionReadiness: null,
       mtfDisagreement: null,
       waitDiagnosis: null,
       elevenPoint: null,
@@ -1170,6 +1183,9 @@ export function buildAuthoritativeDashboardState(
       scheduledCount: 0,
       breakingCount: 0,
       isUnavailable: true,
+      hasStructuredCalendar: false,
+      calendarStatusMessage:
+        'Structured economic calendar is unavailable until candle and news feeds finish loading.',
       freshnessLabel: 'Standby',
     },
 
@@ -1177,6 +1193,7 @@ export function buildAuthoritativeDashboardState(
     mainRisk: 'Do not enter positions without verified price history.',
     invalidationSummary: 'Standby until structure completes.',
     nextMoveToWatch: 'Wait for candle history to finish loading.',
+    decisionReadiness: null,
     mtfDisagreement: null,
     waitDiagnosis: null,
     elevenPoint: null,

@@ -13,6 +13,7 @@ import { useArgonStore } from '../store/useArgonStore';
 import { QUICK_8_SYMBOLS } from '../data/seedData';
 import { computeRealTimeAtrReport, detectSupportResistance } from '../engine/argonAnalysisEngine';
 import {
+  calculateOpenTradesExposure,
   calculateVerifiedPositionSize,
   formatRawPrice,
   formatUsd,
@@ -35,6 +36,7 @@ export function FloatingPositionCalculatorOverlay() {
     predefinedSR,
     riskSettings,
     brokerSpecsBySymbol,
+    trades,
     updateRiskSettings,
     floatingCalcOpen,
     setFloatingCalcOpen,
@@ -117,10 +119,24 @@ export function FloatingPositionCalculatorOverlay() {
     [brokerSpecsBySymbol, instrument.symbol, instrument.category]
   );
 
+  const openExposure = useMemo(
+    () =>
+      calculateOpenTradesExposure({
+        openTrades: Array.isArray(trades) ? trades : [],
+        externalOpenCount: riskSettings.externalOpenPositionsCount,
+        externalOpenLots: riskSettings.externalOpenTotalLots,
+        externalOpenRiskUsd: riskSettings.externalOpenRiskUsd,
+        getSpec: (sym) =>
+          brokerSpecsBySymbol[sym.toUpperCase()] ?? getDefaultBrokerSpec(sym, 'METALS'),
+      }),
+    [trades, riskSettings, brokerSpecsBySymbol]
+  );
+
   const calc = useMemo(
     () =>
       calculateVerifiedPositionSize({
         accountBalance: riskSettings.accountBalance,
+        accountEquity: riskSettings.accountEquity,
         riskPercent: riskSettings.riskPercent,
         leverage: riskSettings.leverage,
         maxDailyDrawdownPercent: riskSettings.maxDailyDrawdownPercent,
@@ -130,14 +146,18 @@ export function FloatingPositionCalculatorOverlay() {
         direction,
         decimalPlaces: instrument.decimalPlaces,
         brokerSpec,
+        existingOpenPositionsCount: openExposure.totalOpenCount,
+        existingOpenTotalLots: openExposure.totalOpenLots,
+        existingOpenRiskUsd: openExposure.totalOpenRiskUsd,
       }),
-    [riskSettings, instrument, stopLossPrice, tp2Price, direction, brokerSpec]
+    [riskSettings, instrument, stopLossPrice, tp2Price, direction, brokerSpec, openExposure]
   );
 
   const recCalc = useMemo(
     () =>
       calculateVerifiedPositionSize({
         accountBalance: riskSettings.accountBalance,
+        accountEquity: riskSettings.accountEquity,
         riskPercent: RECOMMENDED_RISK_PCT,
         leverage: riskSettings.leverage,
         maxDailyDrawdownPercent: riskSettings.maxDailyDrawdownPercent,
@@ -147,8 +167,11 @@ export function FloatingPositionCalculatorOverlay() {
         direction,
         decimalPlaces: instrument.decimalPlaces,
         brokerSpec,
+        existingOpenPositionsCount: openExposure.totalOpenCount,
+        existingOpenTotalLots: openExposure.totalOpenLots,
+        existingOpenRiskUsd: openExposure.totalOpenRiskUsd,
       }),
-    [riskSettings, instrument, stopLossPrice, tp2Price, direction, brokerSpec]
+    [riskSettings, instrument, stopLossPrice, tp2Price, direction, brokerSpec, openExposure]
   );
 
   const handleApplyAtrStop = () => {
@@ -399,16 +422,25 @@ export function FloatingPositionCalculatorOverlay() {
                   </div>
                 </div>
 
-                {!brokerSpec.verifiedByUser && (
-                  <div className="rounded border border-[#FFD700]/35 bg-[#FFD700]/10 px-2.5 py-1.5 text-[11px] text-[#FFD700]">
-                    Unverified Broker Spec ({brokerSpec.contractSize} contract / step {brokerSpec.lotStep}). Confirm on Risk Desk before live sizing.
+                {(!brokerSpec.verifiedByUser || (riskSettings.accountBalance === 50000 && !riskSettings.riskProfileVerifiedByUser)) && (
+                  <div className="rounded border border-[#FFD700]/35 bg-[#FFD700]/10 px-2.5 py-1.5 text-[11px] text-[#FFD700] space-y-0.5">
+                    {!brokerSpec.verifiedByUser && (
+                      <div>
+                        Unverified Broker Spec ({brokerSpec.contractSize} contract / step {brokerSpec.lotStep}). Not safe for live execution until confirmed on Risk Desk.
+                      </div>
+                    )}
+                    {riskSettings.accountBalance === 50000 && !riskSettings.riskProfileVerifiedByUser && (
+                      <div>
+                        Using default seeded $50,000 balance — enter your real live equity below or on Risk Desk (explains larger lots vs. micro accounts).
+                      </div>
+                    )}
                   </div>
                 )}
 
                 {calc.isCalculable && calc.riskLimitWarning && (
                   <div
                     className={`rounded border px-2.5 py-1.5 text-[11px] ${
-                      calc.exceedsMaxDailyDrawdown
+                      calc.exceedsMaxDailyDrawdown || calc.exceedsCombinedExposureCap
                         ? 'border-[#FF3366]/45 bg-[#FF3366]/12 text-[#FF3366]'
                         : 'border-[#FFD700]/45 bg-[#FFD700]/10 text-[#FFD700]'
                     }`}
@@ -417,7 +449,17 @@ export function FloatingPositionCalculatorOverlay() {
                   </div>
                 )}
 
-                {/* User-Defined vs Recommended vs Max Permitted Risk Comparison */}
+                {/* Combined Exposure Summary (App Open Paper + External MT5) */}
+                <div className="rounded border border-[#283548] bg-[#090D1A]/80 px-2.5 py-1.5 text-[10px] font-mono flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[#94A3B8]">
+                    Open Exposure: <strong className="text-[#F8FAFC]">{calc.existingOpenPositionsCount} pos ({calc.existingOpenTotalLots.toFixed(2)}L)</strong>
+                  </span>
+                  <span className={calc.exceedsCombinedExposureCap ? 'text-[#FF3366] font-bold' : 'text-[#CBD5E1]'}>
+                    Combined Risk: {formatUsd(calc.combinedRiskUsd)} ({calc.combinedRiskPercent.toFixed(2)}%)
+                  </span>
+                </div>
+
+                {/* User-Defined vs Recommended vs Safety Status Comparison */}
                 <div className="grid grid-cols-3 gap-2 pt-2 border-t border-[#283548] text-[10px] font-mono tabular-nums">
                   <div>
                     <span className="text-[#64748B] block">USER RISK</span>
@@ -432,9 +474,27 @@ export function FloatingPositionCalculatorOverlay() {
                     </span>
                   </div>
                   <div>
-                    <span className="text-[#64748B] block">RISK DESK PARITY</span>
-                    <span className="text-[#00E676] font-bold">VERIFIED ENGINE</span>
+                    <span className="text-[#64748B] block">SIZING SAFETY</span>
+                    <span
+                      className={`font-bold ${
+                        calc.isSafeToTrade
+                          ? 'text-[#00E676]'
+                          : calc.safetyStatusLabel === 'UNVERIFIED_SPEC'
+                            ? 'text-[#FFD700]'
+                            : 'text-[#FF3366]'
+                      }`}
+                    >
+                      {calc.isSafeToTrade
+                        ? 'VERIFIED (SIM)'
+                        : calc.safetyStatusLabel === 'UNVERIFIED_SPEC'
+                          ? 'UNVERIFIED SPEC'
+                          : calc.safetyStatusLabel.replace(/_/g, ' ')}
+                    </span>
                   </div>
+                </div>
+
+                <div className="text-[10px] text-[#94A3B8] pt-1">
+                  Simulation calculator only — stops entered here NEVER protect external MT5 trades.
                 </div>
               </div>
 
