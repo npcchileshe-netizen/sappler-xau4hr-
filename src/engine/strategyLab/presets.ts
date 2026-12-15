@@ -25,6 +25,13 @@ export const DEFAULT_ECN_COST_PROFILE: ExecutionCostProfile = {
 
 export const EXPERIMENT_001_STRATEGY_ID = 'strat_exp_001_v1_0';
 export const EXPERIMENT_001_FAMILY_ID = 'family_exp_001';
+export const EXPERIMENT_001_OPT_A_ID = 'strat_exp_001_opt_a_m15';
+export const EXPERIMENT_001_OPT_B_ID = 'strat_exp_001_opt_b_sr';
+export const EXPERIMENT_001_OPT_C_ID = 'strat_exp_001_opt_c_combined';
+export const EXPERIMENT_001_OPT_D_ID = 'strat_exp_001_opt_d_sweep';
+
+export const HISTORICAL_NEWS_UNAVAILABLE_NOTE =
+  'Historical macro calendar unavailable during historical replay: past USD/Gold news timestamps are NEVER fabricated. High-impact news filtering runs strictly on live verified macro feeds in Paper Desk.';
 
 export function createExperiment001Preset(): StrategyVersion {
   const ts = '2026-01-01T00:00:00.000Z';
@@ -34,6 +41,7 @@ export function createExperiment001Preset(): StrategyVersion {
     name: 'Experiment 001 – H4 Trend + H1 Sweep + M15 BOS',
     version: 'v1.0',
     isPreset: true,
+    optimizationRole: 'BASELINE',
     hypothesis:
       'Align with confirmed H4 directional structure, wait for an H1 liquidity sweep near key structural S&R, confirm shift via M15 BOS/retest with EMA20/EMA50 supporting momentum, place stop loss beyond structural invalidation, and target 2.0R.',
     changelog: 'Initial baseline hypothesis (Experiment 001): H4 trend + H1 liquidity sweep + M15 BOS/retest + EMA20/50 supporting + 2R target.',
@@ -63,6 +71,19 @@ export function createExperiment001Preset(): StrategyVersion {
     },
     createdAtUtc: ts,
     updatedAtUtc: ts,
+    promotionStatus: 'PAPER_TRADING',
+    promotionAudit: {
+      status: 'PAPER_TRADING',
+      updatedAtUtc: ts,
+      updatedBy: 'OWNER_MANUAL',
+      gatePassed: false,
+      blockedReasons: ['Awaiting profitable validation (>0R expectancy, PF >= 1.0, OOS >= 30).'],
+      decisionNote:
+        'Active V0 Baseline control in Paper Desk; preserved unmodified while validating candidate hypotheses.',
+      approvedForPaperAtUtc: ts,
+      approvedForLiveAtUtc: null,
+      evaluatedRunId: null,
+    },
   };
 }
 
@@ -73,6 +94,19 @@ export function createExperiment001StrictVariant(): StrategyVersion {
     id: 'strat_exp_001_v1_1_strict',
     version: 'v1.1-strict',
     isPreset: true,
+    optimizationRole: 'STRICT',
+    promotionStatus: 'RESEARCH',
+    promotionAudit: {
+      status: 'RESEARCH',
+      updatedAtUtc: base.createdAtUtc,
+      updatedBy: 'VALIDATION_GATE',
+      gatePassed: false,
+      blockedReasons: ['Not yet validated across IS/OOS/WF stages.'],
+      decisionNote: 'Strict baseline variant in Research status; unpromoted.',
+      approvedForPaperAtUtc: null,
+      approvedForLiveAtUtc: null,
+      evaluatedRunId: null,
+    },
     name: 'Experiment 001 – Strict EMA & H1 Sweep Filter',
     hypothesis:
       'Variant of Experiment 001 requiring strict H1 liquidity sweep and mandatory EMA20/EMA50 alignment to test whether tighter filtering raises expectancy without starving trade frequency.',
@@ -87,6 +121,181 @@ export function createExperiment001StrictVariant(): StrategyVersion {
       minRiskReward: 2.0,
     },
   };
+}
+
+/**
+ * Version A — Relaxed M15 Confirmation (Experimental Copy).
+ * Tests replacing M15 BOS + Retest with REJECTION_ENGULFING closed-bar confirmation
+ * while preserving H4 structural bias, S&R proximity (1.80 ATR), liquidity sweep, and R:R gates.
+ */
+export function createExperiment001OptAM15Variant(): StrategyVersion {
+  const base = createExperiment001Preset();
+  return {
+    ...base,
+    id: EXPERIMENT_001_OPT_A_ID,
+    version: 'v1.0-opt-A',
+    isPreset: false,
+    status: 'DRAFT',
+    promotionStatus: 'RESEARCH',
+    promotionAudit: {
+      status: 'RESEARCH',
+      updatedAtUtc: base.createdAtUtc,
+      updatedBy: 'VALIDATION_GATE',
+      gatePassed: false,
+      blockedReasons: ['Subject to 5-stage validation gate before approval.'],
+      decisionNote: 'Experimental Opt-A variant in Research; never auto-promoted.',
+      approvedForPaperAtUtc: null,
+      approvedForLiveAtUtc: null,
+      evaluatedRunId: null,
+    },
+    optimizationRole: 'OPT_A_M15',
+    name: 'Version A – Relaxed M15 Confirmation (Rejection/Engulfing)',
+    hypothesis:
+      'Isolates relaxing M15_BOS_RETEST to closed-candle REJECTION_ENGULFING confirmation while keeping H4 market structure, 1.80 ATR S&R proximity, H1/M15 liquidity sweep, EMA20/50 supporting, and 1.8R minimum R:R unchanged.',
+    changelog:
+      'Controlled experiment A: entryConfirmation changed from M15_BOS_RETEST to REJECTION_ENGULFING (closed candles & H4 direction still required).',
+    rules: {
+      ...base.rules,
+      entryConfirmation: 'REJECTION_ENGULFING',
+    },
+  };
+}
+
+/**
+ * Version B — Relaxed S&R Proximity (Experimental Copy).
+ * Tests relaxing the 1.80 ATR S&R zone proximity ceiling to structural space evaluation
+ * while enforcing mandatory opposing S&R room validation (never enters directly into tight opposing S&R).
+ */
+export function createExperiment001OptBSrVariant(): StrategyVersion {
+  const base = createExperiment001Preset();
+  return {
+    ...base,
+    id: EXPERIMENT_001_OPT_B_ID,
+    version: 'v1.0-opt-B',
+    isPreset: false,
+    status: 'DRAFT',
+    promotionStatus: 'RESEARCH',
+    promotionAudit: {
+      status: 'RESEARCH',
+      updatedAtUtc: base.createdAtUtc,
+      updatedBy: 'VALIDATION_GATE',
+      gatePassed: false,
+      blockedReasons: ['Subject to 5-stage validation gate before approval.'],
+      decisionNote: 'Experimental Opt-B variant in Research; never auto-promoted.',
+      approvedForPaperAtUtc: null,
+      approvedForLiveAtUtc: null,
+      evaluatedRunId: null,
+    },
+    optimizationRole: 'OPT_B_SR',
+    name: 'Version B – Relaxed S&R Proximity (Structural Clearance)',
+    hypothesis:
+      'Isolates relaxing the 1.80 ATR S&R proximity restriction to ANY_STRUCTURAL_SPACE with mandatory opposing support/resistance clearance check, while keeping M15 BOS/Retest and all other baseline rules unchanged.',
+    changelog:
+      'Controlled experiment B: srMode changed from NEAR_KEY_ZONE (1.80 ATR) to ANY_STRUCTURAL_SPACE (still enforces >= 1.0R clearance before opposing H1/M15 S&R).',
+    rules: {
+      ...base.rules,
+      srMode: 'ANY_STRUCTURAL_SPACE',
+    },
+  };
+}
+
+/**
+ * Version C — Combined Alternative (Experimental Copy).
+ * Combines Version A (REJECTION_ENGULFING) + Version B (ANY_STRUCTURAL_SPACE with opposing S&R check)
+ * with all other Experiment 001 baseline rules untouched.
+ */
+export function createExperiment001OptCCombinedVariant(): StrategyVersion {
+  const base = createExperiment001Preset();
+  return {
+    ...base,
+    id: EXPERIMENT_001_OPT_C_ID,
+    version: 'v1.0-opt-C',
+    isPreset: false,
+    status: 'DRAFT',
+    promotionStatus: 'RESEARCH',
+    promotionAudit: {
+      status: 'RESEARCH',
+      updatedAtUtc: base.createdAtUtc,
+      updatedBy: 'VALIDATION_GATE',
+      gatePassed: false,
+      blockedReasons: ['Subject to 5-stage validation gate before approval.'],
+      decisionNote: 'Experimental Opt-C variant in Research; never auto-promoted.',
+      approvedForPaperAtUtc: null,
+      approvedForLiveAtUtc: null,
+      evaluatedRunId: null,
+    },
+    optimizationRole: 'OPT_C_COMBINED',
+    name: 'Version C – Combined M15 + S&R Relaxation',
+    hypothesis:
+      'Tests combining Version A (closed-candle REJECTION_ENGULFING confirmation) and Version B (relaxed 1.80 ATR S&R proximity with opposing-level clearance) while preserving H4 trend structure, sweep, EMA, and 1.8R+ gates.',
+    changelog:
+      'Controlled experiment C: combined REJECTION_ENGULFING confirmation + ANY_STRUCTURAL_SPACE (opposing S&R clearance still enforced).',
+    rules: {
+      ...base.rules,
+      entryConfirmation: 'REJECTION_ENGULFING',
+      srMode: 'ANY_STRUCTURAL_SPACE',
+    },
+  };
+}
+
+/**
+ * Opt-D — H1 Liquidity Sweep Relaxation (Experimental Draft).
+ * Keeps Experiment 001 H4 structure, M15 BOS+Retest, S&R proximity (1.80 ATR), 1:1.80 min R:R,
+ * and 2.0R target untouched while relaxing liquiditySweepMode from hard-blocking
+ * H1_OR_PRIMARY_SWEEP to SUPPORTING_ONLY (preserves the causal H1/M15 SSL & BSL sweep detector,
+ * checklist audit logging, and sweep-extreme SL anchoring when present without rejecting setups
+ * solely for missing an 18-bar sweep).
+ */
+export function createExperiment001OptDLiquiditySweepVariant(): StrategyVersion {
+  const base = createExperiment001Preset();
+  return {
+    ...base,
+    id: EXPERIMENT_001_OPT_D_ID,
+    version: 'v1.0-opt-D',
+    isPreset: false,
+    status: 'DRAFT',
+    promotionStatus: 'RESEARCH',
+    promotionAudit: {
+      status: 'RESEARCH',
+      updatedAtUtc: base.createdAtUtc,
+      updatedBy: 'VALIDATION_GATE',
+      gatePassed: false,
+      blockedReasons: ['Requires full 5-stage validation and manual owner approval before promotion.'],
+      decisionNote:
+        'Opt-D candidate unpromoted; must pass IS, OOS (>=30), Walk-Forward, Drawdown, and Consistency checks before manual review.',
+      approvedForPaperAtUtc: null,
+      approvedForLiveAtUtc: null,
+      evaluatedRunId: null,
+    },
+    optimizationRole: 'OPT_D_SWEEP',
+    name: 'Opt-D — H1 Liquidity Sweep Relaxation',
+    hypothesis:
+      'Isolates relaxing the H1/Primary Liquidity Sweep requirement from mandatory blocking (H1_OR_PRIMARY_SWEEP) to non-blocking SUPPORTING_ONLY confluence — continuing to run H1 & M15 SSL/BSL sweep detection, ruleChecklist telemetry, and sweep-extreme SL anchoring when present while keeping H4 structure, 1.80 ATR S&R proximity, M15 BOS+Retest, 1:1.80 min R:R, and 2.0R target unchanged.',
+    changelog:
+      'Controlled experiment Opt-D: liquiditySweepMode changed from H1_OR_PRIMARY_SWEEP to SUPPORTING_ONLY (non-blocking confluence with full sweep detection retained).',
+    rules: {
+      ...base.rules,
+      liquiditySweepMode: 'SUPPORTING_ONLY',
+    },
+  };
+}
+
+export function createControlledOptimizationSuite(): [
+  StrategyVersion,
+  StrategyVersion,
+  StrategyVersion,
+  StrategyVersion,
+] {
+  return [
+    createExperiment001Preset(),
+    createExperiment001OptAM15Variant(),
+    createExperiment001OptBSrVariant(),
+    createExperiment001OptCCombinedVariant(),
+  ];
+}
+
+export function createV0VsOptDPair(): [StrategyVersion, StrategyVersion] {
+  return [createExperiment001Preset(), createExperiment001OptDLiquiditySweepVariant()];
 }
 
 export function createInitialPaperTradingState(

@@ -32,6 +32,7 @@ import type {
   TradeDecisionClassification,
 } from '../../engine/intelligence/types';
 import { ModuleConclusionBar } from '../conclusions/ModuleConclusionBar';
+import { TradingScenariosPanel } from './TradingScenariosPanel';
 import {
   buildAmdConclusion,
   buildEmaConclusion,
@@ -1228,153 +1229,9 @@ export function UnifiedIntelligencePanel({ compactDefault = false }: UnifiedInte
             </div>
           </div>
 
-          {/* Part 6: Independent Bullish vs Bearish Scenario Comparison */}
+          {/* Part 6: Full Trading Scenarios Engine (SELL / BUY / WAIT, Comparison Table, News Filter, Position Calc & Final Conclusion) */}
           <div className="space-y-2.5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <h3 className="text-xs font-extrabold uppercase tracking-wider text-[#F8FAFC]">
-                Bullish vs. Bearish Scenario Comparison (Symmetric Evaluation)
-              </h3>
-              <span className="text-[11px] font-mono text-[#94A3B8]">
-                Stronger Side:{' '}
-                <strong className={biasColor(ts.comparison.strongerSide)}>
-                  {ts.comparison.strongerSide}
-                </strong>
-              </span>
-            </div>
-
-            <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-              {[ts.bullishScenario, ts.bearishScenario].map((sc) => {
-                const isBuy = sc.direction === 'BUY';
-                const aiPart = isBuy
-                  ? aiCommentary?.part6Narratives.bullishNarrative
-                  : aiCommentary?.part6Narratives.bearishNarrative;
-                return (
-                  <div
-                    key={sc.direction}
-                    className="bg-[#090D1A] border border-[#1E293B] rounded-lg p-3.5 space-y-2.5 text-xs flex flex-col justify-between"
-                  >
-                    <div className="space-y-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-[#1E293B]">
-                        <span
-                          className={`font-mono font-extrabold ${
-                            isBuy ? 'text-[#00E676]' : 'text-[#FF3366]'
-                          }`}
-                        >
-                          {isBuy ? 'SCENARIO A — BULLISH (BUY)' : 'SCENARIO B — BEARISH (SELL)'}
-                        </span>
-                        <span className="font-mono text-[11px] tabular-nums text-[#94A3B8]">
-                          Score {sc.evidenceScore.toFixed(1)} · M15 {sc.m15ConfirmationStatus} ·{' '}
-                          <strong className={sc.geometryValid ? 'text-[#00E676]' : 'text-[#FF3366]'}>
-                            {sc.geometryValid ? 'VALID GEOMETRY' : 'GEOMETRY INVALID'}
-                          </strong>
-                        </span>
-                      </div>
-
-                      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 font-mono text-[11px] tabular-nums">
-                        <div>
-                          <span className="text-[#64748B] block">Entry Zone</span>
-                          <span className="text-[#F8FAFC] font-bold">
-                            {formatRawPrice(sc.entryZoneMin, dp)}–{formatRawPrice(sc.entryZoneMax, dp)}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-[#64748B] block">Structural SL</span>
-                          <span className="text-[#FF3366] font-bold">
-                            {formatRawPrice(sc.stopLoss, dp)}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-[#64748B] block">Invalidation</span>
-                          <span className="text-[#FFD700] font-bold">
-                            {formatRawPrice(sc.invalidationLevel, dp)}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-[#64748B] block">TP1 / TP2{sc.tp3 ? ' / TP3' : ''}</span>
-                          <span className="text-[#00E676] font-bold">
-                            {formatRawPrice(sc.tp1, dp)} / {formatRawPrice(sc.tp2, dp)}
-                            {sc.tp3 ? ` / ${formatRawPrice(sc.tp3, dp)}` : ''}
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-[#64748B] block">R:R (TP1 / TP2)</span>
-                          <span className="text-[#11CDEF] font-bold">
-                            {sc.riskRewardTp1.toFixed(2)}R / {sc.riskRewardTp2.toFixed(2)}R
-                          </span>
-                        </div>
-                        <div>
-                          <span className="text-[#64748B] block">Est. Risk / Reward</span>
-                          <span className="text-[#CBD5E1] font-bold">
-                            {sc.estimatedRiskUsd !== null ? formatUsd(sc.estimatedRiskUsd) : '—'} /{' '}
-                            {sc.potentialRewardTp1Usd !== null
-                              ? formatUsd(sc.potentialRewardTp1Usd)
-                              : '—'}
-                          </span>
-                        </div>
-                      </div>
-
-                      {!sc.geometryValid && sc.geometryErrors && sc.geometryErrors.length > 0 && (
-                        <div className="rounded border border-[#FF3366]/40 bg-[#FF3366]/10 px-2.5 py-1.5 text-[11px] text-[#FF3366]">
-                          Geometry Error: {sc.geometryErrors.join(' ')}
-                        </div>
-                      )}
-
-                      {aiPart && <p className="text-[#E2E8F0] leading-relaxed">{aiPart}</p>}
-
-                      <div className="space-y-1 text-[11px]">
-                        <div className="text-[#94A3B8]">
-                          <strong className="text-[#CBD5E1]">Key Zone:</strong> {sc.keyZoneLabel}
-                        </div>
-                        <div className="text-[#94A3B8]">
-                          <strong className="text-[#CBD5E1]">Liquidity:</strong> {sc.liquiditySweepStatus}
-                        </div>
-                        <div className="text-[#94A3B8]">
-                          <strong className="text-[#CBD5E1]">AMD:</strong> {sc.amdAlignmentNote}
-                        </div>
-                        <div className="text-[#94A3B8]">
-                          <strong className="text-[#CBD5E1]">Confirmation Required:</strong>{' '}
-                          {sc.confirmationRequired}
-                        </div>
-                        {sc.setupExpiryUtc && (
-                          <div className="text-[#64748B]">
-                            <strong className="text-[#94A3B8]">Expires:</strong> {sc.setupExpiryUtc}
-                          </div>
-                        )}
-                        {sc.isExtendedOrLate && sc.opportunityPassedReason && (
-                          <div className="text-[#FFD700]">
-                            <strong>Timing Caution:</strong> {sc.opportunityPassedReason}
-                          </div>
-                        )}
-                      </div>
-                    </div>
-
-                    {/* Part 6 & Part 7 One-Click Integrations */}
-                    <div className="flex flex-wrap items-center gap-2 pt-2.5 border-t border-[#1E293B]">
-                      <button
-                        type="button"
-                        disabled={!sc.geometryValid}
-                        onClick={() => addSetupToSurveillance(sc, ts.decisionLabel)}
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#11CDEF]/40 bg-[#11CDEF]/10 hover:bg-[#11CDEF]/20 disabled:opacity-40 text-[#11CDEF] text-[11px] font-bold transition-colors cursor-pointer"
-                      >
-                        <BellPlus className="w-3.5 h-3.5" />
-                        <span>Add to Surveillance</span>
-                      </button>
-                      <button
-                        type="button"
-                        disabled={!sc.geometryValid}
-                        onClick={() =>
-                          sendSetupToRiskDesk(sc, ts.decisionLabel, ts.opportunityStatus)
-                        }
-                        className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#FFD700]/40 bg-[#FFD700]/10 hover:bg-[#FFD700]/20 disabled:opacity-40 text-[#FFD700] text-[11px] font-bold transition-colors cursor-pointer"
-                      >
-                        <Calculator className="w-3.5 h-3.5" />
-                        <span>Send to Risk Desk</span>
-                      </button>
-                    </div>
-                  </div>
-                );
-              })}
-            </div>
+            <TradingScenariosPanel part6Narratives={aiCommentary?.part6Narratives ?? null} />
 
             {/* 6-Factor Trade Risk Assessment */}
             <div className="bg-[#090D1A] border border-[#1E293B] rounded-lg p-3.5 space-y-2">

@@ -28,6 +28,7 @@ import { formatPrice, formatRawPrice } from '../engine/calculations';
 import { TIMEFRAME_SPECS, type AppScreen } from '../types/argon';
 import { ensureArray } from '../utils/safeData';
 import { InteractiveChartCard } from '../components/widgets/InteractiveChartCard';
+import { TradingScenariosPanel } from '../components/widgets/TradingScenariosPanel';
 import { MarketDataStatusBadge } from '../components/common/MarketDataStatusBadge';
 import { formatZambiaCat } from '../utils/timezone';
 import { SapplerIntelligenceSummary } from '../components/conclusions/SapplerIntelligenceSummary';
@@ -1005,6 +1006,11 @@ export function DashboardScreen() {
           4. MAIN INTERACTIVE PRICE CHART (TIMEFRAME & OVERLAYS PRESERVED)
          =================================================================== */}
       <InteractiveChartCard />
+
+      {/* ===================================================================
+          4B. PART 6 — TRADING SCENARIOS ENGINE
+         =================================================================== */}
+      <TradingScenariosPanel />
 
       {/* ===================================================================
           5. COMPACT NAVIGATION TO CORE DESKS

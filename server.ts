@@ -8,6 +8,7 @@ import {
   fetchTwelveDataQuote,
   getDualProviderMarketData,
   getDualProviderStatus,
+  getExtendedHistoricalMarketData,
   getTwelveDataInstrumentAvailabilitySnapshot,
   getTwelveDataRestDiagnosticsReport,
   probeMetalflowDiagnostic,
@@ -177,10 +178,39 @@ async function startServer() {
     const rawOutputSize = typeof req.query.outputsize === 'string' ? Number(req.query.outputsize) : NaN;
     const outputsize =
       Number.isFinite(rawOutputSize) && rawOutputSize > 0
-        ? Math.max(1, Math.min(500, Math.floor(rawOutputSize)))
+        ? Math.max(1, Math.min(5000, Math.floor(rawOutputSize)))
         : undefined;
 
     const result = await getDualProviderMarketData(symbol, interval, force, outputsize);
+    res.status(result.httpStatus).json(result.body);
+  });
+
+  // 1a. Extended Paginated Historical Market Data Proxy (/api/market-data/history)
+  app.get('/api/market-data/history', async (req, res) => {
+    const symbol = typeof req.query.symbol === 'string' ? req.query.symbol : 'XAU/USD';
+    const interval = typeof req.query.interval === 'string' ? req.query.interval : '15min';
+    const force = req.query.force === '1' || req.query.force === 'true';
+    const rawTargetBars = typeof req.query.targetBars === 'string' ? Number(req.query.targetBars) : NaN;
+    const targetBars =
+      Number.isFinite(rawTargetBars) && rawTargetBars > 0
+        ? Math.max(100, Math.min(15000, Math.floor(rawTargetBars)))
+        : 5000;
+    const rawMaxPages = typeof req.query.maxPages === 'string' ? Number(req.query.maxPages) : NaN;
+    const maxPages =
+      Number.isFinite(rawMaxPages) && rawMaxPages > 0
+        ? Math.max(1, Math.min(3, Math.floor(rawMaxPages)))
+        : Math.max(1, Math.min(3, Math.ceil(targetBars / 5000)));
+    const requestedStartDateUtc =
+      typeof req.query.startDate === 'string' && req.query.startDate.trim()
+        ? req.query.startDate.trim()
+        : null;
+
+    const result = await getExtendedHistoricalMarketData(symbol, interval, {
+      targetBars,
+      maxPages,
+      requestedStartDateUtc,
+      forceRefresh: force,
+    });
     res.status(result.httpStatus).json(result.body);
   });
 

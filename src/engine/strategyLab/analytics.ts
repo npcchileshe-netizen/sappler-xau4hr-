@@ -198,6 +198,10 @@ export function computePerformanceMetrics(params: {
       : avgWinR !== null && losses.length === 0
         ? avgWinR
         : null;
+  const avgPlannedRR =
+    closed.length > 0
+      ? round2(closed.reduce((acc, t) => acc + t.plannedRR, 0) / closed.length)
+      : null;
 
   const expectancyR = closed.length > 0 ? round3(totalNetR / closed.length) : null;
   const profitFactor =
@@ -290,15 +294,19 @@ export function computePerformanceMetrics(params: {
   ];
 
   const byMonth = buildMonthlyPerformance(closed);
+  const netReturnPct =
+    params.costProfile.accountEquity > 0
+      ? round2((totalNetPnlUsd / params.costProfile.accountEquity) * 100)
+      : 0;
 
   let sampleSizeWarning: string | null = null;
   if (closed.length === 0) {
     sampleSizeWarning =
       'No closed trades recorded in this window. Metrics cannot be evaluated until qualifying setups occur.';
   } else if (closed.length < 30) {
-    sampleSizeWarning = `Small sample size (${closed.length} closed trades — below 30-trade initial warning threshold). Aim for 50–100+ trades across multiple market regimes before trusting statistical edge.`;
+    sampleSizeWarning = `Small sample size (${closed.length} closed trades — below 30-trade minimum research threshold). Aim for 50–100+ trades across varied regimes before drawing strategy conclusions.`;
   } else if (closed.length < 50) {
-    sampleSizeWarning = `Initial sample reached (${closed.length} closed trades). Expand toward 50–100+ closed trades across trending and ranging regimes for stronger statistical confidence.`;
+    sampleSizeWarning = `Minimum 30-trade research threshold met (${closed.length} closed trades), but 30 trades alone does not guarantee reliability — validate across 50–100+ trades and OOS splits.`;
   }
 
   return {
@@ -318,6 +326,7 @@ export function computePerformanceMetrics(params: {
     grossProfitUsd: round2(grossProfitUsd),
     grossLossUsd: round2(grossLossAbsUsd),
     avgAchievedRR,
+    avgPlannedRR,
     expectancyR,
     profitFactor,
     maxDrawdownR: round2(maxDrawdownR),
@@ -326,6 +335,7 @@ export function computePerformanceMetrics(params: {
     totalCostR: round2(totalCostR),
     totalNetR: round2(totalNetR),
     totalNetPnlUsd: round2(totalNetPnlUsd),
+    netReturnPct,
     maxConsecutiveWins,
     maxConsecutiveLosses,
     tradesPerWeek,

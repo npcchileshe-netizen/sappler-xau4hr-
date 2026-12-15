@@ -127,6 +127,51 @@ export function sliceCausalHigherTimeframe(
   return closedHtfCandles.slice(0, lo);
 }
 
+function isWeekendGapTimestamp(ms: number): boolean {
+  const d = new Date(ms);
+  const day = d.getUTCDay();
+  const hour = d.getUTCHours();
+  if (day === 6) return true;
+  if (day === 5 && hour >= 22) return true;
+  if (day === 0 && hour < 22) return true;
+  return false;
+}
+
+function detectClosedSeriesWeekdayGaps(
+  closed: ReadonlyArray<CandleStick>,
+  tf: TimeframeCode
+): { gapCount: number; gapSamples: string[] } {
+  if (closed.length < 2) return { gapCount: 0, gapSamples: [] };
+  const tfMs = getTimeframeMs(tf);
+  let gapCount = 0;
+  const gapSamples: string[] = [];
+
+  for (let i = 1; i < closed.length; i++) {
+    const gapMs = closed[i].timestamp - closed[i - 1].timestamp;
+    if (gapMs > tfMs * 1.5 && gapMs <= 14 * 24 * 3600_000) {
+      let cursor = closed[i - 1].timestamp + tfMs;
+      let safety = 0;
+      let missingHere = 0;
+      let firstCursor: number | null = null;
+      while (cursor < closed[i].timestamp - tfMs * 0.25 && safety < 1500) {
+        if (!isWeekendGapTimestamp(cursor)) {
+          gapCount += 1;
+          missingHere += 1;
+          if (firstCursor === null) firstCursor = cursor;
+        }
+        cursor += tfMs;
+        safety += 1;
+      }
+      if (missingHere > 0 && firstCursor !== null && gapSamples.length < 6) {
+        gapSamples.push(
+          `${formatUtcIsoShort(firstCursor).slice(0, 16)} UTC (${missingHere} missing bar${missingHere > 1 ? 's' : ''})`
+        );
+      }
+    }
+  }
+  return { gapCount, gapSamples };
+}
+
 /**
  * Builds transparent data provenance and missing-data warnings across required timeframes.
  */
@@ -149,6 +194,7 @@ export function buildDataProvenanceBundle(params: {
     const entry = params.seriesCache[key];
     const allCandles = entry?.candles ?? [];
     const closed = filterClosedCandles(allCandles);
+    const incompleteBarCount = Math.max(0, allCandles.length - closed.length);
     const ageMinutes =
       entry && Number.isFinite(entry.fetchedAtMillis)
         ? Math.max(0, Math.round((nowMs - entry.fetchedAtMillis) / 60_000))
@@ -156,23 +202,37 @@ export function buildDataProvenanceBundle(params: {
     const staleLimitMin = tf === 'M15' || tf === 'M5' ? 45 : tf === 'H1' ? 120 : 360;
     const isStale = ageMinutes === null ? true : ageMinutes > staleLimitMin;
 
+    const computedGaps = detectClosedSeriesWeekdayGaps(closed, tf);
+    const missingCandlesCount = Math.max(entry?.missingWeekdaysCount ?? 0, computedGaps.gapCount);
+    const gapSamples =
+      entry?.missingGapSamples && entry.missingGapSamples.length > 0
+        ? entry.missingGapSamples
+        : computedGaps.gapSamples;
+
+    const oldest = closed[0];
+    const newest = closed[closed.length - 1];
+    const tfMs = getTimeframeMs(tf);
+    const coverageHours =
+      oldest && newest
+        ? Number((((newest.timestamp + tfMs) - oldest.timestamp) / 3_600_000).toFixed(1))
+        : 0;
+    const coverageDays = Number((coverageHours / 24).toFixed(1));
+
     let warning: string | null = null;
     if (!entry || closed.length === 0) {
-      warning = `${tf} historical candles not loaded yet. Click Deep Fetch (500 Bars) to retrieve verified Twelve Data OHLC.`;
+      warning = `${tf} historical candles not loaded yet. Run Extended Historical Fetch to retrieve verified Twelve Data OHLC.`;
       hasMissingData = true;
     } else if (closed.length < 40) {
       warning = `${tf} has only ${closed.length} closed bars (minimum 40 recommended for reliable swing & EMA warmup).`;
       hasMissingData = true;
-    } else if ((entry.missingWeekdaysCount ?? 0) > 0) {
-      warning = `${tf} contains ${entry.missingWeekdaysCount} detected weekday bar gap(s) in provider feed.`;
+    } else if (missingCandlesCount > 0) {
+      warning = `${tf} contains ${missingCandlesCount} detected weekday candle gap(s)${gapSamples.length > 0 ? ` (e.g. ${gapSamples[0]})` : ''}.`;
     } else if (isStale) {
       warning = `${tf} cache is ${ageMinutes}m old; refresh when testing recent live market structure.`;
     }
 
     if (warning) warnings.push(warning);
 
-    const oldest = closed[0];
-    const newest = closed[closed.length - 1];
     timeframes[tf] = {
       symbol: params.symbol,
       timeframe: tf,
@@ -180,14 +240,19 @@ export function buildDataProvenanceBundle(params: {
       provider: entry?.provider ?? 'UNAVAILABLE',
       barCount: allCandles.length,
       closedBarCount: closed.length,
+      incompleteBarCount,
       oldestBarUtc: oldest ? oldest.datetimeUtc ?? formatUtcIsoShort(oldest.timestamp) : null,
       newestBarUtc: newest ? newest.datetimeUtc ?? formatUtcIsoShort(newest.timestamp) : null,
+      coverageHours,
+      coverageDays,
       fetchedAtUtc: entry?.fetchedAtUtc ?? null,
       fetchedAtEpochMs: entry?.fetchedAtMillis ?? null,
       ageMinutes,
       isStale,
       fromCache: Boolean(entry?.fromCache),
-      missingCandlesCount: entry?.missingWeekdaysCount ?? 0,
+      missingCandlesCount,
+      gapSamples,
+      pagesFetched: entry?.pagesFetched ?? 0,
       warning,
     };
   }
@@ -216,70 +281,72 @@ export function buildDataProvenanceBundle(params: {
       ? primaryClosed.filter((c) => c.timestamp >= maxStart && c.timestamp <= minEnd).length
       : primaryClosed.length;
 
+  const overlapStartMs =
+    primaryClosed.length > 0 ? Math.max(maxStart, primaryClosed[0].timestamp) : null;
+  const overlapEndMs =
+    primaryClosed.length > 0
+      ? Math.min(
+          Number.isFinite(minEnd) ? minEnd : primaryClosed[primaryClosed.length - 1].timestamp,
+          primaryClosed[primaryClosed.length - 1].timestamp
+        )
+      : null;
+  const overlappingCoverageDays =
+    overlapStartMs !== null && overlapEndMs !== null && overlapEndMs > overlapStartMs
+      ? Number(((overlapEndMs - overlapStartMs) / 86_400_000).toFixed(1))
+      : 0;
+
   return {
     symbol: params.symbol,
     evaluatedAtUtc: new Date(nowMs).toISOString(),
     timeframes,
-    overlappingStartUtc:
-      primaryClosed.length > 0
-        ? formatUtcIsoShort(Math.max(maxStart, primaryClosed[0].timestamp))
-        : null,
-    overlappingEndUtc:
-      primaryClosed.length > 0
-        ? formatUtcIsoShort(
-            Math.min(
-              Number.isFinite(minEnd) ? minEnd : primaryClosed[primaryClosed.length - 1].timestamp,
-              primaryClosed[primaryClosed.length - 1].timestamp
-            )
-          )
-        : null,
+    overlappingStartUtc: overlapStartMs !== null ? formatUtcIsoShort(overlapStartMs) : null,
+    overlappingEndUtc: overlapEndMs !== null ? formatUtcIsoShort(overlapEndMs) : null,
     overlappingPrimaryBars,
+    overlappingCoverageDays,
     hasMissingData,
     warnings,
   };
 }
 
+export interface CausalSeriesPrecompute {
+  readonly closedBars: ReadonlyArray<CandleStick>;
+  readonly timeframe: TimeframeCode;
+  readonly fastEmaPeriod: number;
+  readonly slowEmaPeriod: number;
+  readonly emaFastSeries: ReadonlyArray<number | null>;
+  readonly emaSlowSeries: ReadonlyArray<number | null>;
+  readonly atrSeries: ReadonlyArray<number | null>;
+  readonly highSwings: ReadonlyArray<CausalSwingPoint>;
+  readonly lowSwings: ReadonlyArray<CausalSwingPoint>;
+  readonly allSwings: ReadonlyArray<CausalSwingPoint>;
+}
+
 /**
- * Extracts strictly causal swings, BOS/retest, liquidity sweeps, S&R, EMA20/50, ATR14, and AMD
- * from a closed candle prefix `candles[0..n-1]`.
+ * Precomputes strictly causal indicator & fractal pivot series once in O(N) time
+ * so evaluating at any closed prefix index `endIdx` produces bit-for-bit identical
+ * features to running from `closedBars.slice(0, endIdx + 1)` without O(N^2) overhead.
  */
-export function extractCausalTimeframeFeatures(
+export function buildCausalSeriesPrecompute(
   closedBars: ReadonlyArray<CandleStick>,
   timeframe: TimeframeCode,
   fastEmaPeriod = 20,
-  slowEmaPeriod = 50,
-  liquidityLookbackBars = 18
-): CausalTimeframeFeatures | null {
+  slowEmaPeriod = 50
+): CausalSeriesPrecompute {
   const n = closedBars.length;
-  if (n < 15) return null;
-
   const closes = closedBars.map((c) => c.close);
-  const emaFastRes = calculateSmaSeededEmaSeries(closes, Math.max(5, fastEmaPeriod));
-  const emaSlowRes = calculateSmaSeededEmaSeries(closes, Math.max(10, slowEmaPeriod));
+  const safeFast = Math.max(5, fastEmaPeriod);
+  const safeSlow = Math.max(10, slowEmaPeriod);
+  const emaFastRes = calculateSmaSeededEmaSeries(closes, safeFast);
+  const emaSlowRes = calculateSmaSeededEmaSeries(closes, safeSlow);
   const atrRes = calculateWilderAtrSeries(closedBars, 14);
 
-  const lastIdx = n - 1;
-  const latestBar = closedBars[lastIdx];
-  const latestClose = latestBar.close;
-
-  // Fallback true-range average if < 14 bars ready
-  let atr14 = atrRes.latest ?? atrRes.atrSeries[lastIdx] ?? 0;
-  if (!Number.isFinite(atr14) || atr14 <= 0) {
-    const sample = closedBars.slice(-Math.min(14, n));
-    atr14 =
-      sample.reduce((acc, c) => acc + Math.max(0.01, c.high - c.low), 0) /
-      Math.max(1, sample.length);
-  }
-
-  const emaFast = emaFastRes.latest ?? emaFastRes.series[lastIdx] ?? null;
-  const emaFastPrev = lastIdx > 0 ? emaFastRes.series[lastIdx - 1] ?? null : null;
-  const emaSlow = emaSlowRes.latest ?? emaSlowRes.series[lastIdx] ?? null;
-
-  // Strictly causal fractal swings (left=2, right=2 -> pivot at p confirmed at p+2 <= lastIdx)
   const left = 2;
   const right = 2;
-  const swings: CausalSwingPoint[] = [];
-  for (let p = left; p <= lastIdx - right; p++) {
+  const highSwings: CausalSwingPoint[] = [];
+  const lowSwings: CausalSwingPoint[] = [];
+  const allSwings: CausalSwingPoint[] = [];
+
+  for (let p = left; p <= n - 1 - right; p++) {
     const bar = closedBars[p];
     let isHigh = true;
     let isLow = true;
@@ -289,31 +356,95 @@ export function extractCausalTimeframeFeatures(
       if (closedBars[k].low <= bar.low) isLow = false;
     }
     if (isHigh) {
-      swings.push({
+      const pt: CausalSwingPoint = {
         side: 'HIGH',
         price: bar.high,
         index: p,
         confirmedAtIndex: p + right,
         timestamp: bar.timestamp,
-      });
+      };
+      highSwings.push(pt);
+      allSwings.push(pt);
     }
     if (isLow) {
-      swings.push({
+      const pt: CausalSwingPoint = {
         side: 'LOW',
         price: bar.low,
         index: p,
         confirmedAtIndex: p + right,
         timestamp: bar.timestamp,
-      });
+      };
+      lowSwings.push(pt);
+      allSwings.push(pt);
     }
   }
 
-  const highs = swings.filter((s) => s.side === 'HIGH');
-  const lows = swings.filter((s) => s.side === 'LOW');
-  const lastSwingHigh = highs.length > 0 ? highs[highs.length - 1] : null;
-  const prevSwingHigh = highs.length > 1 ? highs[highs.length - 2] : null;
-  const lastSwingLow = lows.length > 0 ? lows[lows.length - 1] : null;
-  const prevSwingLow = lows.length > 1 ? lows[lows.length - 2] : null;
+  return {
+    closedBars,
+    timeframe,
+    fastEmaPeriod: safeFast,
+    slowEmaPeriod: safeSlow,
+    emaFastSeries: emaFastRes.series,
+    emaSlowSeries: emaSlowRes.series,
+    atrSeries: atrRes.atrSeries,
+    highSwings,
+    lowSwings,
+    allSwings,
+  };
+}
+
+function upperBoundByConfirmedAt(
+  pts: ReadonlyArray<CausalSwingPoint>,
+  maxConfirmedIdx: number
+): number {
+  let lo = 0;
+  let hi = pts.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (pts[mid].confirmedAtIndex <= maxConfirmedIdx) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+export function extractCausalTimeframeFeaturesAt(
+  pre: CausalSeriesPrecompute,
+  lastIdx: number,
+  liquidityLookbackBars = 18
+): CausalTimeframeFeatures | null {
+  const n = lastIdx + 1;
+  if (n < 15 || lastIdx >= pre.closedBars.length) return null;
+
+  const { closedBars, timeframe } = pre;
+  const latestBar = closedBars[lastIdx];
+  const latestClose = latestBar.close;
+
+  let atr14 = pre.atrSeries[lastIdx] ?? 0;
+  if (!Number.isFinite(atr14) || atr14 <= 0) {
+    const start = Math.max(0, n - 14);
+    let sum = 0;
+    for (let k = start; k <= lastIdx; k++) {
+      sum += Math.max(0.01, closedBars[k].high - closedBars[k].low);
+    }
+    atr14 = sum / Math.max(1, n - start);
+  }
+
+  const emaFast = pre.emaFastSeries[lastIdx] ?? null;
+  const emaFastPrev = lastIdx > 0 ? pre.emaFastSeries[lastIdx - 1] ?? null : null;
+  const emaSlow = pre.emaSlowSeries[lastIdx] ?? null;
+
+  const hLen = upperBoundByConfirmedAt(pre.highSwings, lastIdx);
+  const lLen = upperBoundByConfirmedAt(pre.lowSwings, lastIdx);
+  const allLen = upperBoundByConfirmedAt(pre.allSwings, lastIdx);
+
+  const swings = pre.allSwings.slice(Math.max(0, allLen - 160), allLen);
+  const lastSwingHigh = hLen > 0 ? pre.highSwings[hLen - 1] : null;
+  const prevSwingHigh = hLen > 1 ? pre.highSwings[hLen - 2] : null;
+  const lastSwingLow = lLen > 0 ? pre.lowSwings[lLen - 1] : null;
+  const prevSwingLow = lLen > 1 ? pre.lowSwings[lLen - 2] : null;
 
   // Structural Bias & Regime
   let bias: MarketBias = 'NEUTRAL';
@@ -349,24 +480,22 @@ export function extractCausalTimeframeFeatures(
     }
   }
 
-  // Nearest structural S&R below/above latest close from confirmed swings
-  const supportCandidates = lows
-    .filter((s) => s.price <= latestClose + atr14 * 0.25)
-    .map((s) => s.price);
-  const resistanceCandidates = highs
-    .filter((s) => s.price >= latestClose - atr14 * 0.25)
-    .map((s) => s.price);
-
   let nearestSupport: number | null = null;
-  for (const lvl of supportCandidates) {
-    if (nearestSupport === null || Math.abs(latestClose - lvl) < Math.abs(latestClose - nearestSupport)) {
-      nearestSupport = lvl;
+  for (let k = 0; k < lLen; k++) {
+    const lvl = pre.lowSwings[k].price;
+    if (lvl <= latestClose + atr14 * 0.25) {
+      if (nearestSupport === null || Math.abs(latestClose - lvl) < Math.abs(latestClose - nearestSupport)) {
+        nearestSupport = lvl;
+      }
     }
   }
   let nearestResistance: number | null = null;
-  for (const lvl of resistanceCandidates) {
-    if (nearestResistance === null || Math.abs(lvl - latestClose) < Math.abs(nearestResistance - latestClose)) {
-      nearestResistance = lvl;
+  for (let k = 0; k < hLen; k++) {
+    const lvl = pre.highSwings[k].price;
+    if (lvl >= latestClose - atr14 * 0.25) {
+      if (nearestResistance === null || Math.abs(lvl - latestClose) < Math.abs(nearestResistance - latestClose)) {
+        nearestResistance = lvl;
+      }
     }
   }
 
@@ -375,13 +504,14 @@ export function extractCausalTimeframeFeatures(
   const sweepStart = Math.max(6, lastIdx - Math.max(4, liquidityLookbackBars) + 1);
   for (let i = lastIdx; i >= sweepStart; i--) {
     const bar = closedBars[i];
-    // Prior confirmed lows available at bar i (confirmedAtIndex < i)
-    const priorLows = lows.filter((s) => s.confirmedAtIndex < i && i - s.index <= 80);
-    const priorHighs = highs.filter((s) => s.confirmedAtIndex < i && i - s.index <= 80);
+    const priorLBound = upperBoundByConfirmedAt(pre.lowSwings, i - 1);
+    const priorHBound = upperBoundByConfirmedAt(pre.highSwings, i - 1);
 
-    // SSL Sweep -> Bullish reversal candidate (wick below prior swing low, close back above)
-    for (let j = priorLows.length - 1; j >= Math.max(0, priorLows.length - 5); j--) {
-      const refLow = priorLows[j];
+    let checkedL = 0;
+    for (let j = priorLBound - 1; j >= 0 && checkedL < 5; j--) {
+      const refLow = pre.lowSwings[j];
+      if (i - refLow.index > 80) break;
+      checkedL += 1;
       const sweepDepth = refLow.price - bar.low;
       if (sweepDepth >= atr14 * 0.06 && bar.close > refLow.price) {
         recentSweep = {
@@ -398,9 +528,11 @@ export function extractCausalTimeframeFeatures(
     }
     if (recentSweep) break;
 
-    // BSL Sweep -> Bearish reversal candidate (wick above prior swing high, close back below)
-    for (let j = priorHighs.length - 1; j >= Math.max(0, priorHighs.length - 5); j--) {
-      const refHigh = priorHighs[j];
+    let checkedH = 0;
+    for (let j = priorHBound - 1; j >= 0 && checkedH < 5; j--) {
+      const refHigh = pre.highSwings[j];
+      if (i - refHigh.index > 80) break;
+      checkedH += 1;
       const sweepDepth = bar.high - refHigh.price;
       if (sweepDepth >= atr14 * 0.06 && bar.close < refHigh.price) {
         recentSweep = {
@@ -423,13 +555,18 @@ export function extractCausalTimeframeFeatures(
   const bosScanStart = Math.max(5, lastIdx - 10);
   for (let i = lastIdx; i >= bosScanStart; i--) {
     const bar = closedBars[i];
-    const priorHighs = highs.filter((s) => s.confirmedAtIndex < i && i - s.index <= 45);
-    const priorLows = lows.filter((s) => s.confirmedAtIndex < i && i - s.index <= 45);
-    const refHigh = priorHighs.length > 0 ? priorHighs[priorHighs.length - 1] : null;
-    const refLow = priorLows.length > 0 ? priorLows[priorLows.length - 1] : null;
+    const priorHBound = upperBoundByConfirmedAt(pre.highSwings, i - 1);
+    const priorLBound = upperBoundByConfirmedAt(pre.lowSwings, i - 1);
+    const refHigh =
+      priorHBound > 0 && i - pre.highSwings[priorHBound - 1].index <= 45
+        ? pre.highSwings[priorHBound - 1]
+        : null;
+    const refLow =
+      priorLBound > 0 && i - pre.lowSwings[priorLBound - 1].index <= 45
+        ? pre.lowSwings[priorLBound - 1]
+        : null;
 
     if (refHigh && bar.close > refHigh.price + atr14 * 0.03) {
-      // Check whether any subsequent bar (including lastIdx) retested the broken level zone
       let retestBarIndex: number | null = null;
       for (let r = i + 1; r <= lastIdx; r++) {
         const rb = closedBars[r];
@@ -474,11 +611,14 @@ export function extractCausalTimeframeFeatures(
     }
   }
 
-  // Causal AMD phase hypothesis
   let amdPhase: CausalTimeframeFeatures['amdPhase'] = 'UNCLEAR';
-  const rangeWindow = closedBars.slice(Math.max(0, lastIdx - 12), lastIdx + 1);
-  const winHigh = Math.max(...rangeWindow.map((c) => c.high));
-  const winLow = Math.min(...rangeWindow.map((c) => c.low));
+  const rangeStart = Math.max(0, lastIdx - 12);
+  let winHigh = -Infinity;
+  let winLow = Infinity;
+  for (let k = rangeStart; k <= lastIdx; k++) {
+    if (closedBars[k].high > winHigh) winHigh = closedBars[k].high;
+    if (closedBars[k].low < winLow) winLow = closedBars[k].low;
+  }
   const widthAtr = (winHigh - winLow) / Math.max(0.01, atr14);
 
   if (recentSweep && recentBos && recentSweep.direction === recentBos.direction) {
@@ -514,11 +654,32 @@ export function extractCausalTimeframeFeatures(
   };
 }
 
+/**
+ * Extracts strictly causal swings, BOS/retest, liquidity sweeps, S&R, EMA20/50, ATR14, and AMD
+ * from a closed candle prefix `candles[0..n-1]`.
+ */
+export function extractCausalTimeframeFeatures(
+  closedBars: ReadonlyArray<CandleStick>,
+  timeframe: TimeframeCode,
+  fastEmaPeriod = 20,
+  slowEmaPeriod = 50,
+  liquidityLookbackBars = 18
+): CausalTimeframeFeatures | null {
+  const n = closedBars.length;
+  if (n < 15) return null;
+  const pre = buildCausalSeriesPrecompute(closedBars, timeframe, fastEmaPeriod, slowEmaPeriod);
+  return extractCausalTimeframeFeaturesAt(pre, n - 1, liquidityLookbackBars);
+}
+
 export interface StrategyEvaluationInput {
   readonly strategy: StrategyVersion;
   readonly primaryCandles: ReadonlyArray<CandleStick>;
   readonly h4Candles?: ReadonlyArray<CandleStick>;
   readonly h1Candles?: ReadonlyArray<CandleStick>;
+  readonly precomputedPrimaryFeat?: CausalTimeframeFeatures | null;
+  readonly precomputedH4Feat?: CausalTimeframeFeatures | null;
+  readonly precomputedH1Feat?: CausalTimeframeFeatures | null;
+  readonly newsReplayMode?: 'HISTORICAL_UNAVAILABLE' | 'LIVE_VERIFIED';
   readonly highImpactNewsActive?: boolean;
   readonly highImpactNewsHeadline?: string | null;
 }
@@ -537,31 +698,39 @@ export function evaluateStrategyAtBar(input: StrategyEvaluationInput): StrategyE
   const signalTimestampUtc = latestBar.datetimeUtc ?? formatUtcIsoShort(latestBar.timestamp);
   const session = classifyUtcSession(latestBar.timestamp);
 
-  // Extract primary features strictly from prefix
-  const primaryFeat = extractCausalTimeframeFeatures(
-    primaryClosed,
-    strategy.primaryTimeframe,
-    rules.emaFastPeriod,
-    rules.emaSlowPeriod,
-    rules.liquidityLookbackBars
-  );
+  // Extract primary & HTF features cleanly (using causal precompute when provided)
+  const primaryFeat =
+    input.precomputedPrimaryFeat !== undefined
+      ? input.precomputedPrimaryFeat
+      : extractCausalTimeframeFeatures(
+          primaryClosed,
+          strategy.primaryTimeframe,
+          rules.emaFastPeriod,
+          rules.emaSlowPeriod,
+          rules.liquidityLookbackBars
+        );
 
-  // Strictly slice HTF candles to bars fully closed <= decisionCloseMs
-  const h4Slice = input.h4Candles
-    ? sliceCausalHigherTimeframe(input.h4Candles, 'H4', decisionCloseMs)
-    : [];
-  const h1Slice = input.h1Candles
-    ? sliceCausalHigherTimeframe(input.h1Candles, 'H1', decisionCloseMs)
-    : [];
+  let h4Feat = input.precomputedH4Feat;
+  if (h4Feat === undefined) {
+    const h4Slice = input.h4Candles
+      ? sliceCausalHigherTimeframe(input.h4Candles, 'H4', decisionCloseMs)
+      : [];
+    h4Feat =
+      h4Slice.length >= 15
+        ? extractCausalTimeframeFeatures(h4Slice, 'H4', rules.emaFastPeriod, rules.emaSlowPeriod, 12)
+        : null;
+  }
 
-  const h4Feat =
-    h4Slice.length >= 15
-      ? extractCausalTimeframeFeatures(h4Slice, 'H4', rules.emaFastPeriod, rules.emaSlowPeriod, 12)
-      : null;
-  const h1Feat =
-    h1Slice.length >= 15
-      ? extractCausalTimeframeFeatures(h1Slice, 'H1', rules.emaFastPeriod, rules.emaSlowPeriod, rules.liquidityLookbackBars)
-      : null;
+  let h1Feat = input.precomputedH1Feat;
+  if (h1Feat === undefined) {
+    const h1Slice = input.h1Candles
+      ? sliceCausalHigherTimeframe(input.h1Candles, 'H1', decisionCloseMs)
+      : [];
+    h1Feat =
+      h1Slice.length >= 15
+        ? extractCausalTimeframeFeatures(h1Slice, 'H1', rules.emaFastPeriod, rules.emaSlowPeriod, rules.liquidityLookbackBars)
+        : null;
+  }
 
   if (!primaryFeat) {
     return {
@@ -696,7 +865,43 @@ export function evaluateStrategyAtBar(input: StrategyEvaluationInput): StrategyE
     );
   }
 
-  // 3. SUPPORT & RESISTANCE PROXIMITY RULE
+  // Compute planned structural entry, SL & risk distance cleanly up front so opposing S&R room validation can check actual 1R+ clearance
+  const preEntryPrice = candidateDirection ? Number(latestBar.close.toFixed(2)) : null;
+  let preRiskDistance: number | null = null;
+  if (candidateDirection && preEntryPrice !== null) {
+    const preBuffer = atr * Math.max(0.05, rules.stopLossAtrBuffer);
+    let rawPreSl = preEntryPrice;
+    if (rules.stopLossMethod === 'ATR_MULTIPLE') {
+      const dist = atr * Math.max(0.8, 1.2 + rules.stopLossAtrBuffer);
+      rawPreSl = candidateDirection === 'BUY' ? preEntryPrice - dist : preEntryPrice + dist;
+    } else if (rules.stopLossMethod === 'SWING_EXTREME') {
+      if (candidateDirection === 'BUY') {
+        const swingAnchor = primaryFeat.lastSwingLow?.price ?? latestBar.low;
+        rawPreSl = Math.min(swingAnchor, latestBar.low) - preBuffer;
+      } else {
+        const swingAnchor = primaryFeat.lastSwingHigh?.price ?? latestBar.high;
+        rawPreSl = Math.max(swingAnchor, latestBar.high) + preBuffer;
+      }
+    } else {
+      if (candidateDirection === 'BUY') {
+        const structuralAnchor = activeSweep
+          ? Math.min(activeSweep.sweepExtreme, primaryFeat.lastSwingLow?.price ?? activeSweep.sweepExtreme)
+          : primaryFeat.lastSwingLow?.price ?? latestBar.low;
+        rawPreSl = Math.min(structuralAnchor, latestBar.low) - preBuffer;
+      } else {
+        const structuralAnchor = activeSweep
+          ? Math.max(activeSweep.sweepExtreme, primaryFeat.lastSwingHigh?.price ?? activeSweep.sweepExtreme)
+          : primaryFeat.lastSwingHigh?.price ?? latestBar.high;
+        rawPreSl = Math.max(structuralAnchor, latestBar.high) + preBuffer;
+      }
+    }
+    const rawPreDist = Math.abs(preEntryPrice - rawPreSl);
+    const minPreDist = Math.max(0.8, atr * 0.5);
+    const maxPreDist = Math.max(minPreDist + 1, atr * 4.5);
+    preRiskDistance = Math.min(maxPreDist, Math.max(minPreDist, rawPreDist));
+  }
+
+  // 3. SUPPORT & RESISTANCE PROXIMITY & STRUCTURAL CLEARANCE RULE
   const srRefFeat = h1Feat ?? primaryFeat;
   const srAtr = Math.max(atr, srRefFeat.atr14);
   const relevantSrLevel =
@@ -708,12 +913,37 @@ export function evaluateStrategyAtBar(input: StrategyEvaluationInput): StrategyE
   const srDistanceAtr =
     relevantSrLevel !== null ? Math.abs(latestBar.close - relevantSrLevel) / Math.max(0.25, srAtr) : null;
 
+  // Opposing barrier ahead of proposed direction (H1 swings first, then primary swings fallback)
+  let opposingSrAhead: number | null = null;
+  if (candidateDirection) {
+    const swingPool =
+      srRefFeat.swings.length > 0 ? srRefFeat.swings : primaryFeat.swings;
+    for (const sw of swingPool) {
+      if (candidateDirection === 'BUY' && sw.side === 'HIGH' && sw.price > latestBar.close + atr * 0.15) {
+        if (opposingSrAhead === null || sw.price < opposingSrAhead) opposingSrAhead = sw.price;
+      } else if (candidateDirection === 'SELL' && sw.side === 'LOW' && sw.price < latestBar.close - atr * 0.15) {
+        if (opposingSrAhead === null || sw.price > opposingSrAhead) opposingSrAhead = sw.price;
+      }
+    }
+  }
+
   let srPassed = false;
   let srDetail = 'No directional candidate to anchor S&R proximity.';
   if (candidateDirection) {
     if (rules.srMode === 'ANY_STRUCTURAL_SPACE') {
-      srPassed = true;
-      srDetail = `Structural space accepted around ${latestBar.close.toFixed(2)}.`;
+      const requiredRoom = Math.max(preRiskDistance ?? atr * 1.0, atr * 0.85);
+      const roomAhead =
+        opposingSrAhead !== null ? Math.abs(opposingSrAhead - latestBar.close) : null;
+      if (roomAhead !== null && roomAhead < requiredRoom) {
+        srPassed = false;
+        srDetail = `Insufficient structural room: opposing ${candidateDirection === 'BUY' ? 'resistance' : 'support'} at ${opposingSrAhead!.toFixed(2)} sits only $${roomAhead.toFixed(2)} away (< $${requiredRoom.toFixed(2)} required 1.0R room).`;
+      } else {
+        srPassed = true;
+        srDetail =
+          opposingSrAhead !== null && roomAhead !== null
+            ? `Structural clearance verified: opposing ${candidateDirection === 'BUY' ? 'resistance' : 'support'} at ${opposingSrAhead.toFixed(2)} ($${roomAhead.toFixed(2)} room >= $${requiredRoom.toFixed(2)} min).`
+            : `Structural space open around ${latestBar.close.toFixed(2)} (no opposing barrier within $${requiredRoom.toFixed(2)}).`;
+      }
     } else if (rules.srMode === 'RETEST_OF_BROKEN_LEVEL') {
       srPassed = Boolean(primaryFeat.recentBos?.retested);
       srDetail = srPassed
@@ -788,7 +1018,7 @@ export function evaluateStrategyAtBar(input: StrategyEvaluationInput): StrategyE
       emaSupportive,
       ef !== null && es !== null
         ? `EMA${rules.emaFastPeriod} ${ef.toFixed(2)} vs EMA${rules.emaSlowPeriod} ${es.toFixed(2)} (Close ${latestBar.close.toFixed(2)}).`
-        : `EMA${rules.emaFastPeriod}/EMA${rules.emaSlowPeriod} still warming up on ${primaryClosed.length} bars.`
+        : `EMA${rules.emaFastPeriod}/EMA${rules.emaSlowPeriod} still warming up on ${primaryFeat.closedCount} bars.`
     );
   }
 
@@ -861,8 +1091,16 @@ export function evaluateStrategyAtBar(input: StrategyEvaluationInput): StrategyE
     entryConfirmDetail
   );
 
-  // 7. NEWS RESTRICTION CHECK
-  if (rules.newsRestriction === 'BLOCK_HIGH_IMPACT') {
+  // 7. NEWS RESTRICTION CHECK (never fabricates historical macro releases)
+  if (input.newsReplayMode === 'HISTORICAL_UNAVAILABLE' && rules.newsRestriction !== 'IGNORE_NEWS') {
+    recordRule(
+      'NEWS_FILTER',
+      'Macro News (Historical Unavailable)',
+      'SUPPORTING',
+      true,
+      'Historical macro economic calendar is unavailable during replay (events are never fabricated); macro blocking applies strictly during live Paper Desk evaluation.'
+    );
+  } else if (rules.newsRestriction === 'BLOCK_HIGH_IMPACT') {
     const newsBlocked = Boolean(input.highImpactNewsActive);
     recordRule(
       'NEWS_FILTER',

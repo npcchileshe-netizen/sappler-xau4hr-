@@ -911,12 +911,14 @@ export interface CachedSeries {
   dataGranularity?: 'INTRADAY_OHLC' | 'DAILY_OHLC' | 'DAILY_CLOSE_ONLY' | 'SPOT_ONLY' | null;
   planTier?: string | null;
   missingWeekdaysCount?: number;
+  missingGapSamples?: string[];
   incompleteCandlePresent?: boolean;
   hasReliableVolume?: boolean;
   fromCache?: boolean;
   delaySeconds?: number | null;
   bidAskAvailable?: boolean;
   isHistoricalCache?: boolean;
+  pagesFetched?: number;
 }
 
 export interface OrderTicketPrefill {

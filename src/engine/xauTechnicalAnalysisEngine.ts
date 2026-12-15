@@ -18,6 +18,7 @@ import type {
   SupportResistanceLevel,
   TimeframeBias,
   TimeframeCode,
+  TradeRecord,
   XauTechnicalAnalysisReport,
   ZoneInteractionState,
 } from '../types/argon';
@@ -37,9 +38,11 @@ import {
   computeManualLevelsVersion,
 } from './intelligence/supportResistanceEngine';
 import { evaluateTradeSetup } from './intelligence/tradeSetupEngine';
+import { buildPart6TradingScenarios } from './intelligence/tradingScenariosEngine';
 import {
   ANALYTICAL_PARAMETER_VERSION,
   type AnalysisContextMeta,
+  type BrokerSpecificationProfile,
   type IntelligenceEngineMode,
   type ManualSRLevel,
   type ModuleProvenance,
@@ -346,6 +349,10 @@ export interface XauAnalysisInput {
   manualSRLevels?: ManualSRLevel[];
   news: EconomicNews[];
   riskSettings?: RiskSettings;
+  brokerSpec?: BrokerSpecificationProfile | null;
+  openTrades?: ReadonlyArray<
+    Pick<TradeRecord, 'symbol' | 'entryPrice' | 'stopLoss' | 'lotSize' | 'status'>
+  >;
   analysisContext?: AnalysisContextMeta;
   engineMode?: IntelligenceEngineMode;
   marketSnapshot?: MarketSnapshotReport;
@@ -1667,6 +1674,37 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
     tradeSetup,
   });
 
+  const tradingScenarios = buildPart6TradingScenarios({
+    symbol: instrument.symbol,
+    timeframe: primaryTimeframe,
+    currentPrice: price,
+    decimalPlaces: dp,
+    category: instrument.category,
+    dataReliable: isDataReliable,
+    dataFreshnessLabel: `${connectionState.status} (${connectionState.lastUpdatedUtc ?? 'UTC'})`,
+    operationalLabel:
+      input.marketSnapshot?.price?.operationalStatusLabel ??
+      (isDataReliable ? connectionState.status : 'STALE DATA'),
+    atrH4: ir.atr14.value ?? atrH4,
+    atrM15,
+    ema20: ir.ema20.value ?? ema20H4,
+    ema50: ir.ema50.value ?? ema50H4,
+    marketStructure,
+    supportResistance,
+    liquidity,
+    amd,
+    multiTimeframe,
+    tradeSetup,
+    d1Candles: d1Candles.slice(-60),
+    h4Candles: trueH4Candles.slice(-60),
+    h1Candles: h1Candles.slice(-60),
+    m15Candles: m15Candles.slice(-60),
+    riskSettings: input.riskSettings,
+    brokerSpec: input.brokerSpec,
+    openTrades: input.openTrades,
+    newsItems: news,
+  });
+
   const intelligence: Phase3IntelligenceSnapshot = {
     parameterVersion: ANALYTICAL_PARAMETER_VERSION,
     generatedAtUtc: generatedIso,
@@ -1688,6 +1726,7 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
     amd,
     multiTimeframe,
     tradeSetup,
+    tradingScenarios,
     shadowComparison,
   };
 

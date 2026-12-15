@@ -12,6 +12,7 @@ import {
 } from './metalflowService.ts';
 import {
   TWELVE_DATA_INTERVAL_MINUTES,
+  fetchTwelveDataHistoricalPaginated,
   fetchTwelveDataPriceSnapshot,
   fetchTwelveDataQuote,
   fetchTwelveDataSeries,
@@ -87,7 +88,10 @@ export interface NormalizationReport {
   duplicatesRemoved: number;
   invalidDropped: number;
   missingCandlesCount: number;
+  missingGapSamples: string[];
   incompleteCandlePresent: boolean;
+  completeCount: number;
+  incompleteCount: number;
 }
 
 export interface DualProviderStatusSnapshot {
@@ -197,6 +201,7 @@ export function normalizeAndValidateSeries(
   const sorted = Array.from(byTimestamp.values()).sort((a, b) => a.timestamp - b.timestamp);
 
   let missingCandlesCount = 0;
+  const missingGapSamples: string[] = [];
   for (let i = 0; i < sorted.length; i++) {
     sorted[i].previousClose = i > 0 ? sorted[i - 1].close : null;
     if (i < sorted.length - 1) {
@@ -206,28 +211,41 @@ export function normalizeAndValidateSeries(
     }
     if (i > 0) {
       const gapMs = sorted[i].timestamp - sorted[i - 1].timestamp;
-      if (gapMs > intervalMs * 1.5 && gapMs < intervalMs * 200) {
+      if (gapMs > intervalMs * 1.5 && gapMs <= 14 * 24 * 3600_000) {
         let cursor = sorted[i - 1].timestamp + intervalMs;
         let safety = 0;
-        while (cursor < sorted[i].timestamp - intervalMs * 0.25 && safety < 200) {
+        let gapMissingHere = 0;
+        let firstGapCursor: number | null = null;
+        while (cursor < sorted[i].timestamp - intervalMs * 0.25 && safety < 1500) {
           if (!isWeekendMarketClosed(cursor)) {
             missingCandlesCount += 1;
+            gapMissingHere += 1;
+            if (firstGapCursor === null) firstGapCursor = cursor;
           }
           cursor += intervalMs;
           safety += 1;
+        }
+        if (gapMissingHere > 0 && firstGapCursor !== null && missingGapSamples.length < 6) {
+          const tsLabel = new Date(firstGapCursor).toISOString().replace('T', ' ').slice(0, 16);
+          missingGapSamples.push(`${tsLabel} UTC (${gapMissingHere} missing bar${gapMissingHere > 1 ? 's' : ''})`);
         }
       }
     }
   }
 
-  const incompleteCandlePresent = sorted.some((c) => !c.isComplete);
+  const incompleteCount = sorted.filter((c) => !c.isComplete).length;
+  const incompleteCandlePresent = incompleteCount > 0;
+  const completeCount = sorted.length - incompleteCount;
 
   return {
     candles: sorted,
     duplicatesRemoved,
     invalidDropped,
     missingCandlesCount,
+    missingGapSamples,
     incompleteCandlePresent,
+    completeCount,
+    incompleteCount,
   };
 }
 
@@ -363,6 +381,9 @@ export async function getDualProviderMarketData(
           delaySeconds: null,
           dataGranularity,
           missingCandlesCount: normalized.missingCandlesCount,
+          missingGapSamples: normalized.missingGapSamples,
+          completeCandleCount: normalized.completeCount,
+          incompleteCandleCount: normalized.incompleteCount,
           duplicatesRemoved: normalized.duplicatesRemoved,
           invalidDropped: normalized.invalidDropped,
           incompleteCandlePresent: normalized.incompleteCandlePresent,
@@ -409,6 +430,9 @@ export async function getDualProviderMarketData(
         delaySeconds: null,
         dataGranularity: null,
         missingCandlesCount: 0,
+        missingGapSamples: [],
+        completeCandleCount: 0,
+        incompleteCandleCount: 0,
         duplicatesRemoved: 0,
         invalidDropped: 0,
         incompleteCandlePresent: false,
@@ -419,6 +443,157 @@ export async function getDualProviderMarketData(
       fetchedAtEpochMillis: now.getTime(),
       providers: getDualProviderStatus(),
       errorMessage: reasonDetail,
+    },
+  };
+}
+
+/**
+ * Extended Historical Backtesting Data Router (`/api/market-data/history`).
+ * Uses strict Twelve Data pagination (`end_date`, up to 5,000 bars/credit, max 3 pages = 15,000 bars)
+ * without ever blending delayed Metalflow quotes or fabricating historical candles.
+ */
+export async function getExtendedHistoricalMarketData(
+  rawSymbol: string,
+  rawInterval: string,
+  options: {
+    targetBars?: number;
+    maxPages?: number;
+    requestedStartDateUtc?: string | null;
+    forceRefresh?: boolean;
+  } = {}
+): Promise<{ httpStatus: number; body: Record<string, unknown> }> {
+  const symbol = rawSymbol.trim().toUpperCase();
+  const interval = rawInterval.trim();
+  const precision = inferSymbolPrecision(symbol);
+  const intervalMinutes = TWELVE_DATA_INTERVAL_MINUTES[interval] ?? 240;
+
+  if (!ALL_KNOWN_INTERVALS.has(interval)) {
+    return {
+      httpStatus: 400,
+      body: {
+        status: 'ERROR',
+        provider: 'Twelve Data',
+        symbol,
+        interval,
+        candles: [],
+        providers: getDualProviderStatus(),
+        errorMessage: `Unsupported chart interval: ${interval}.`,
+      },
+    };
+  }
+
+  const twelveRes = await fetchTwelveDataHistoricalPaginated(symbol, interval, options);
+  const dataGranularity = INTRADAY_INTERVALS.has(interval) ? 'INTRADAY_OHLC' : 'DAILY_OHLC';
+
+  if (twelveRes.ok && twelveRes.candles.length > 0) {
+    const normalized = normalizeAndValidateSeries(
+      twelveRes.candles as unknown as Array<Record<string, unknown>>,
+      intervalMinutes,
+      'Twelve Data',
+      precision
+    );
+    const completeCandles = normalized.candles.filter((c) => c.isComplete !== false);
+    const earliest = completeCandles[0] ?? normalized.candles[0] ?? null;
+    const latest = completeCandles[completeCandles.length - 1] ?? normalized.candles[normalized.candles.length - 1] ?? null;
+    const coverageHours =
+      earliest && latest
+        ? Number((((latest.timestamp + intervalMinutes * 60_000) - earliest.timestamp) / 3_600_000).toFixed(1))
+        : 0;
+    const coverageDays = Number((coverageHours / 24).toFixed(1));
+
+    const feedStatus =
+      twelveRes.errorCategory === 'RATE_LIMIT_REACHED'
+        ? 'RATE_LIMITED'
+        : twelveRes.fromCache
+          ? 'CACHED'
+          : 'LIVE';
+
+    return {
+      httpStatus: 200,
+      body: {
+        status: feedStatus,
+        fromCache: twelveRes.fromCache,
+        provider: 'Twelve Data',
+        fallbackUsed: false,
+        fallbackReason: null,
+        symbol,
+        interval,
+        candles: normalized.candles,
+        pagination: {
+          pagesFetched: twelveRes.pagesFetched,
+          providerMaxPerRequest: twelveRes.providerMaxPerRequest,
+          maxSupportedPages: twelveRes.maxSupportedPages,
+          requestedTargetBars: twelveRes.requestedTargetBars,
+          requestedStartDateUtc: twelveRes.requestedStartDateUtc,
+          paginationStatus: twelveRes.paginationStatus,
+          paginationNote: twelveRes.paginationNote,
+        },
+        coverage: {
+          earliestVerifiedUtc: earliest?.datetimeUtc ?? null,
+          latestVerifiedUtc: latest?.datetimeUtc ?? null,
+          totalCandles: normalized.candles.length,
+          completeCandleCount: normalized.completeCount,
+          incompleteCandleCount: normalized.incompleteCount,
+          coverageHours,
+          coverageDays,
+          missingCandlesCount: normalized.missingCandlesCount,
+          missingGapSamples: normalized.missingGapSamples,
+        },
+        meta: {
+          currencyBase: twelveRes.currencyBase,
+          currencyQuote: twelveRes.currencyQuote,
+          instrumentType: twelveRes.instrumentType,
+          exchange: twelveRes.exchange,
+          exchangeTimezone: twelveRes.exchangeTimezone,
+          rawLatestDatetime: twelveRes.rawLatestDatetime,
+          planTier: getTwelveDataProviderSnapshot().apiUsage.plan,
+          delaySeconds: null,
+          dataGranularity,
+          missingCandlesCount: normalized.missingCandlesCount,
+          missingGapSamples: normalized.missingGapSamples,
+          completeCandleCount: normalized.completeCount,
+          incompleteCandleCount: normalized.incompleteCount,
+          duplicatesRemoved: normalized.duplicatesRemoved,
+          invalidDropped: normalized.invalidDropped,
+          incompleteCandlePresent: normalized.incompleteCandlePresent,
+          hasReliableVolume: twelveRes.hasReliableVolume,
+          bidAskAvailable: false,
+        },
+        fetchedAtUtc: twelveRes.fetchedAtUtc,
+        fetchedAtEpochMillis: twelveRes.fetchedAtEpochMs,
+        providers: getDualProviderStatus(),
+        diagnosticErrorCategory: twelveRes.diagnosticErrorCategory,
+        errorMessage: twelveRes.errorMessage,
+      },
+    };
+  }
+
+  const mappedStatus = mapTwelveErrorToFeedStatus(
+    twelveRes.errorCategory,
+    twelveRes.diagnosticErrorCategory
+  );
+  return {
+    httpStatus: 200,
+    body: {
+      status: mappedStatus,
+      provider: 'Twelve Data',
+      fallbackUsed: false,
+      symbol,
+      interval,
+      candles: [],
+      pagination: {
+        pagesFetched: twelveRes.pagesFetched,
+        providerMaxPerRequest: twelveRes.providerMaxPerRequest,
+        maxSupportedPages: twelveRes.maxSupportedPages,
+        requestedTargetBars: twelveRes.requestedTargetBars,
+        requestedStartDateUtc: twelveRes.requestedStartDateUtc,
+        paginationStatus: twelveRes.paginationStatus,
+        paginationNote: twelveRes.paginationNote,
+      },
+      fetchedAtUtc: twelveRes.fetchedAtUtc,
+      fetchedAtEpochMillis: twelveRes.fetchedAtEpochMs,
+      providers: getDualProviderStatus(),
+      errorMessage: twelveRes.errorMessage ?? twelveRes.paginationNote,
     },
   };
 }

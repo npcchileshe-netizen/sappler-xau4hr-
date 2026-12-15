@@ -68,6 +68,7 @@ import {
   type NotificationDiagnosticsSnapshot,
   type NotificationEventAudioType,
   type RiskDeskTransferPayload,
+  type ScenarioHistoryTransitionRecord,
   type SRZoneType,
   type SurveillanceLifecycleEvent,
   type SurveillanceSetupState,
@@ -127,6 +128,53 @@ function buildSyncedNarrativeCache(
   } catch {
     return {};
   }
+}
+
+function appendScenarioTransitions(
+  existing: ScenarioHistoryTransitionRecord[],
+  prevReport: XauTechnicalAnalysisReport | null,
+  nextReport: XauTechnicalAnalysisReport
+): ScenarioHistoryTransitionRecord[] {
+  const prevScen = prevReport?.intelligence?.tradingScenarios;
+  const nextScen = nextReport.intelligence?.tradingScenarios;
+  if (!prevScen || !nextScen || prevScen.symbol !== nextScen.symbol || prevScen.timeframe !== nextScen.timeframe) {
+    return existing;
+  }
+  const additions: ScenarioHistoryTransitionRecord[] = [];
+  const pairs = [
+    { prev: prevScen.sellScenario, next: nextScen.sellScenario },
+    { prev: prevScen.buyScenario, next: nextScen.buyScenario },
+  ];
+  for (const { prev, next } of pairs) {
+    const statusChanged = prev.status !== next.status;
+    const refDiff = Math.abs(prev.entryZone.reference - next.entryZone.reference);
+    const significantLevelShift =
+      prev.entryZone.reference > 0 && refDiff / prev.entryZone.reference > 0.0025;
+    if (statusChanged || (prev.status === 'CONFIRMED' && significantLevelShift)) {
+      const note =
+        next.status === 'INVALIDATED' && prev.status !== 'INVALIDATED'
+          ? `Previous ${prev.direction} (${prev.status}) invalidated above/below ${next.invalidation.level.toFixed(2)}. Old levels retired.`
+          : statusChanged
+            ? `${next.direction} status changed ${prev.status} → ${next.status} at spot ${nextReport.currentPrice.toFixed(2)}.`
+            : `${next.direction} active entry reference refreshed from ${prev.entryZone.reference.toFixed(2)} to ${next.entryZone.reference.toFixed(2)} (old levels retired).`;
+      additions.push({
+        id: `sh_${next.direction}_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+        symbol: nextScen.symbol,
+        timeframe: nextScen.timeframe,
+        direction: next.direction,
+        previousStatus: prev.status,
+        newStatus: next.status,
+        recordedAtUtc: nextScen.generatedAtUtc,
+        recordedAtCat: nextScen.generatedAtCat,
+        referencePrice: nextReport.currentPrice,
+        entryZoneLabel: `${prev.entryZone.min.toFixed(2)}–${prev.entryZone.max.toFixed(2)} → ${next.entryZone.min.toFixed(2)}–${next.entryZone.max.toFixed(2)}`,
+        invalidationLevel: next.invalidation.level,
+        note,
+      });
+    }
+  }
+  if (additions.length === 0) return existing;
+  return [...additions, ...existing].slice(0, 12);
 }
 
 const CACHE_TTL_MS = 110_000;
@@ -351,12 +399,43 @@ function loadPersistedSeriesCache(): Record<string, CachedSeries> {
   }
 }
 
-function savePersistedSeriesCache(cache: Record<string, CachedSeries>): void {
+export function mergeSameProviderCandles(
+  existing: ReadonlyArray<CandleStick>,
+  incoming: ReadonlyArray<CandleStick>,
+  maxBars = 15_000
+): CandleStick[] {
+  if (!existing || existing.length === 0) {
+    return incoming.length > maxBars ? incoming.slice(incoming.length - maxBars) : [...incoming];
+  }
+  const byTs = new Map<number, CandleStick>();
+  for (const c of existing) {
+    if (c && Number.isFinite(c.timestamp)) byTs.set(c.timestamp, c);
+  }
+  for (const c of incoming) {
+    if (c && Number.isFinite(c.timestamp)) byTs.set(c.timestamp, c);
+  }
+  const merged = Array.from(byTs.values()).sort((a, b) => a.timestamp - b.timestamp);
+  return merged.length > maxBars ? merged.slice(merged.length - maxBars) : merged;
+}
+
+export function savePersistedSeriesCache(cache: Record<string, CachedSeries>): void {
+  if (typeof localStorage === 'undefined') return;
   try {
-    if (typeof localStorage === 'undefined') return;
     localStorage.setItem(SERIES_STORAGE_KEY, JSON.stringify(cache));
   } catch {
-    // Ignore storage quota errors
+    // Graceful fallback under localStorage 5MB quota: persist latest 2,500 bars per series
+    // while retaining up to 15,000 bars in active Zustand RAM for comparisons.
+    try {
+      const trimmed: Record<string, CachedSeries> = {};
+      for (const [k, s] of Object.entries(cache)) {
+        const sliced =
+          s.candles.length > 2500 ? s.candles.slice(s.candles.length - 2500) : s.candles;
+        trimmed[k] = { ...s, candles: sliced };
+      }
+      localStorage.setItem(SERIES_STORAGE_KEY, JSON.stringify(trimmed));
+    } catch {
+      // Ignore unrecoverable browser storage limits
+    }
   }
 }
 
@@ -507,6 +586,7 @@ interface ArgonState {
 
   // Analysis Report
   xauAnalysisReport: XauTechnicalAnalysisReport | null;
+  scenarioLifecycleHistory: ScenarioHistoryTransitionRecord[];
   isAnalyzing: boolean;
   intelligenceEngineMode: IntelligenceEngineMode;
 
@@ -698,6 +778,7 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
   manualSRLevels: loadManualSRStorage().bySymbol,
 
   xauAnalysisReport: null,
+  scenarioLifecycleHistory: [],
   isAnalyzing: false,
   intelligenceEngineMode: initialGeneralPrefs.intelligenceEngineMode,
 
@@ -1138,35 +1219,56 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
           validated.candles.length > 0
         ) {
           const candles = validated.candles;
-          const latest = candles[candles.length - 1];
-          const prev = candles[candles.length - 2] ?? latest;
-          const prevClose = latest.previousClose ?? prev.close;
-
-          const cachedEntry: CachedSeries = {
-            symbol,
-            interval,
-            provider: resolvedProvider,
-            fallbackUsed: Boolean(data.fallbackUsed),
-            fallbackReason: data.fallbackReason ?? null,
-            candles,
-            fetchedAtMillis: data.fetchedAtEpochMillis ?? Date.now(),
-            fetchedAtUtc: data.fetchedAtUtc ?? new Date().toISOString().slice(11, 19),
-            currencyBase: data.meta?.currencyBase ?? symbol.split('/')[0],
-            currencyQuote: data.meta?.currencyQuote ?? 'US Dollar',
-            instrumentType: data.meta?.instrumentType ?? 'Precious Metal',
-            dataGranularity: data.meta?.dataGranularity ?? null,
-            planTier: data.meta?.planTier ?? null,
-            delaySeconds: data.meta?.delaySeconds ?? spotRef?.delaySeconds ?? null,
-            missingWeekdaysCount:
-              data.meta?.missingCandlesCount ?? data.meta?.missingWeekdaysCount ?? 0,
-            incompleteCandlePresent: Boolean(data.meta?.incompleteCandlePresent),
-            hasReliableVolume: Boolean(data.meta?.hasReliableVolume),
-            bidAskAvailable: Boolean(data.meta?.bidAskAvailable),
-            fromCache: Boolean(data.fromCache) || data.status === 'CACHED',
-            isHistoricalCache: false,
-          };
 
           set((s) => {
+            const existingSeries = s.seriesCache[cacheKey];
+            const canMergeExisting =
+              Boolean(existingSeries) &&
+              existingSeries.provider === resolvedProvider &&
+              existingSeries.candles.length > 0;
+            const mergedCandles = canMergeExisting
+              ? mergeSameProviderCandles(existingSeries.candles, candles, 15_000)
+              : candles;
+            const retainedDeepHistory =
+              canMergeExisting && mergedCandles.length > candles.length;
+
+            const latest = mergedCandles[mergedCandles.length - 1];
+            const prev = mergedCandles[mergedCandles.length - 2] ?? latest;
+            const prevClose = latest.previousClose ?? prev.close;
+            const incomingMissing =
+              data.meta?.missingCandlesCount ?? data.meta?.missingWeekdaysCount ?? 0;
+            const fetchedAtMillis = data.fetchedAtEpochMillis ?? Date.now();
+            const fetchedAtUtc = data.fetchedAtUtc ?? new Date().toISOString().slice(11, 19);
+
+            const cachedEntry: CachedSeries = {
+              symbol,
+              interval,
+              provider: resolvedProvider,
+              fallbackUsed: Boolean(data.fallbackUsed),
+              fallbackReason: data.fallbackReason ?? null,
+              candles: mergedCandles,
+              fetchedAtMillis,
+              fetchedAtUtc,
+              currencyBase: data.meta?.currencyBase ?? symbol.split('/')[0],
+              currencyQuote: data.meta?.currencyQuote ?? 'US Dollar',
+              instrumentType: data.meta?.instrumentType ?? 'Precious Metal',
+              dataGranularity: data.meta?.dataGranularity ?? null,
+              planTier: data.meta?.planTier ?? null,
+              delaySeconds: data.meta?.delaySeconds ?? spotRef?.delaySeconds ?? null,
+              missingWeekdaysCount: retainedDeepHistory
+                ? Math.max(existingSeries?.missingWeekdaysCount ?? 0, incomingMissing)
+                : incomingMissing,
+              missingGapSamples: retainedDeepHistory
+                ? existingSeries?.missingGapSamples
+                : undefined,
+              pagesFetched: retainedDeepHistory ? existingSeries?.pagesFetched : undefined,
+              incompleteCandlePresent: Boolean(data.meta?.incompleteCandlePresent),
+              hasReliableVolume: Boolean(data.meta?.hasReliableVolume),
+              bidAskAvailable: Boolean(data.meta?.bidAskAvailable),
+              fromCache: Boolean(data.fromCache) || data.status === 'CACHED',
+              isHistoricalCache: false,
+            };
+
             const nextSeriesCache = { ...s.seriesCache, [cacheKey]: cachedEntry };
             savePersistedSeriesCache(nextSeriesCache);
 
@@ -1188,8 +1290,8 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
             // Dynamically refresh S&R for the active symbol using real retrieved candles
             let nextPredefinedSR = s.predefinedSR;
             const targetInst = updatedInstruments.find((i) => i.symbol === symbol);
-            if (targetInst && candles.length >= 10) {
-              const detected = detectSupportResistance(candles, targetInst).slice(0, 4);
+            if (targetInst && mergedCandles.length >= 10) {
+              const detected = detectSupportResistance(mergedCandles, targetInst).slice(0, 4);
               if (detected.length > 0) {
                 nextPredefinedSR = { ...s.predefinedSR, [symbol]: detected };
               }
@@ -1223,7 +1325,7 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
                     lastUpdatedUtc: cachedEntry.fetchedAtUtc,
                     lastUpdatedEpochMillis: cachedEntry.fetchedAtMillis,
                     latestCandleDatetimeUtc: latest.datetimeUtc ?? null,
-                    loadedCandlesCount: candles.length,
+                    loadedCandlesCount: mergedCandles.length,
                     latestOpen: latest.open,
                     latestHigh: latest.high,
                     latestLow: latest.low,
@@ -1659,6 +1761,8 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       manualSRLevels: symbolManualLevels,
       news: s.news,
       riskSettings: s.riskSettings,
+      brokerSpec: s.brokerSpecsBySymbol[symKey] ?? s.brokerSpecsBySymbol[inst.symbol] ?? null,
+      openTrades: s.trades.filter((t) => t.status === 'OPEN'),
       analysisContext: context,
       engineMode: s.intelligenceEngineMode,
       marketSnapshot,
@@ -1667,12 +1771,17 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
     const runMainThreadFallback = () => {
       try {
         const report = runXauTechnicalAnalysis(payload);
-        set({
+        set((prev) => ({
           xauAnalysisReport: report,
+          scenarioLifecycleHistory: appendScenarioTransitions(
+            prev.scenarioLifecycleHistory,
+            prev.xauAnalysisReport,
+            report
+          ),
           aiCommentaryCache: buildSyncedNarrativeCache(report),
           aiCommentaryError: null,
           isAnalyzing: false,
-        });
+        }));
       } catch {
         set({ isAnalyzing: false });
       }
@@ -1711,12 +1820,17 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
           : null;
 
         if (isWorkerResponseContextValid(expectedLiveContext, e.data.context)) {
-          set({
+          set((prev) => ({
             xauAnalysisReport: e.data.report,
+            scenarioLifecycleHistory: appendScenarioTransitions(
+              prev.scenarioLifecycleHistory,
+              prev.xauAnalysisReport,
+              e.data.report
+            ),
             aiCommentaryCache: buildSyncedNarrativeCache(e.data.report),
             aiCommentaryError: null,
             isAnalyzing: false,
-          });
+          }));
         }
       };
       worker.onerror = () => {
@@ -2190,6 +2304,7 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       riskSettings: updated,
       ...(saved ? { localLastSavedUtc: nowUtcHms() } : {}),
     });
+    get().recomputeAnalysis();
   },
 
   updateBrokerSpec: (symbol, patch) => {
@@ -2209,6 +2324,7 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       saveJsonStorage(BROKER_SPECS_KEY, next);
       return { brokerSpecsBySymbol: next };
     });
+    get().recomputeAnalysis();
   },
 
   confirmBrokerSpec: (symbol, verified) => {
@@ -3024,6 +3140,8 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
         manualSRLevels: s.manualSRLevels[symKey] ?? s.manualSRLevels[inst.symbol] ?? [],
         news: s.news,
         riskSettings: s.riskSettings,
+        brokerSpec: s.brokerSpecsBySymbol[symKey] ?? s.brokerSpecsBySymbol[inst.symbol] ?? null,
+        openTrades: s.trades.filter((t) => t.status === 'OPEN'),
         engineMode: s.intelligenceEngineMode,
       });
       set({

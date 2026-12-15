@@ -18,6 +18,10 @@ import {
 import { EquityDrawdownChart } from './StrategyCharts';
 import { ModuleConclusionBar } from '../conclusions/ModuleConclusionBar';
 import { buildPaperTradingLabConclusion } from '../../engine/conclusions/strategyLabConclusions';
+import {
+  PROMOTION_STATUS_META,
+  resolveEffectivePromotionStatus,
+} from '../../engine/strategyLab/validationEngine';
 
 export function PaperTradingTab() {
   const {
@@ -127,25 +131,48 @@ export function PaperTradingTab() {
 
         {/* Active Paper Strategies Selector */}
         <div className="pt-2.5 border-t border-[#1E293B] space-y-2">
-          <div className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
-            Armed Forward-Test Strategies ({paperState.enabledStrategyIds.length} active)
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
+              Armed Forward-Test Strategies ({paperState.enabledStrategyIds.length} active · Promotion Gate Enforced)
+            </span>
+            <span className="text-[10px] font-mono text-[#94A3B8]">
+              Failed / negative-expectancy candidates are blocked from bypassing into Paper Desk
+            </span>
           </div>
           <div className="flex flex-wrap gap-2">
             {strategies.map((s) => {
               const enabled = paperState.enabledStrategyIds.includes(s.id);
+              const promoStatus = resolveEffectivePromotionStatus(s, paperState.enabledStrategyIds);
+              const promoMeta = PROMOTION_STATUS_META[promoStatus];
+              const isLocked =
+                !enabled && promoStatus !== 'PAPER_TRADING' && promoStatus !== 'LIVE_ELIGIBLE';
               return (
                 <button
                   key={s.id}
                   type="button"
                   onClick={() => togglePaperStrategyEnabled(s.id)}
-                  className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer ${
+                  title={
+                    isLocked
+                      ? `Promotion Gate Locked (${promoMeta.label}): ${s.promotionAudit?.decisionNote ?? 'Must clear Compare & WF validation first.'}`
+                      : undefined
+                  }
+                  className={`px-3 py-1.5 rounded-lg border text-xs font-semibold transition-colors cursor-pointer inline-flex items-center gap-1.5 ${
                     enabled
                       ? 'bg-[#11CDEF]/15 border-[#11CDEF]/50 text-[#F8FAFC]'
-                      : 'bg-[#090D1A] border-[#1E293B] text-[#64748B] hover:text-[#CBD5E1]'
+                      : isLocked
+                        ? 'bg-[#090D1A] border-[#1E293B] text-[#64748B] hover:border-[#FF3366]/45'
+                        : 'bg-[#090D1A] border-[#1E293B] text-[#CBD5E1] hover:text-[#F8FAFC]'
                   }`}
                 >
-                  {enabled ? 'ARMED · ' : ''}
-                  {s.name} ({s.version})
+                  <span>
+                    {enabled ? 'ARMED · ' : ''}
+                    {s.name} ({s.version})
+                  </span>
+                  <span
+                    className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded border ${promoMeta.badgeClass}`}
+                  >
+                    {promoMeta.shortLabel}
+                  </span>
                 </button>
               );
             })}

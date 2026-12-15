@@ -1,9 +1,11 @@
 import {
   DEFAULT_ECN_COST_PROFILE,
-  createExperiment001Preset,
+  createControlledOptimizationSuite,
+  createExperiment001OptDLiquiditySweepVariant,
   createExperiment001StrictVariant,
   createInitialPaperTradingState,
 } from './presets';
+import { resolveEffectivePromotionStatus } from './validationEngine';
 import type {
   ArchivedBacktestSnapshot,
   ExecutionCostProfile,
@@ -26,13 +28,36 @@ export interface PersistedStrategyLabState {
 }
 
 export function buildDefaultStrategyLabState(): PersistedStrategyLabState {
+  const [baseline, optA, optB, optC] = createControlledOptimizationSuite();
+  const optD = createExperiment001OptDLiquiditySweepVariant();
   return {
-    strategies: [createExperiment001Preset(), createExperiment001StrictVariant()],
+    strategies: [baseline, createExperiment001StrictVariant(), optA, optB, optC, optD],
     paperState: createInitialPaperTradingState(DEFAULT_ECN_COST_PROFILE),
     journalEntries: [],
     defaultCostProfile: { ...DEFAULT_ECN_COST_PROFILE },
     backtestArchive: [],
   };
+}
+
+export function ensureExperimentalOptimizationVariants(
+  existing: ReadonlyArray<StrategyVersion>
+): StrategyVersion[] {
+  const out = [...existing];
+  const existingIds = new Set(out.map((s) => s.id));
+  const [baseline, optA, optB, optC] = createControlledOptimizationSuite();
+  const optD = createExperiment001OptDLiquiditySweepVariant();
+  // Preserve original baseline unchanged if present; only restore if completely absent
+  if (!existingIds.has(baseline.id)) {
+    out.unshift(baseline);
+    existingIds.add(baseline.id);
+  }
+  for (const variant of [optA, optB, optC, optD]) {
+    if (!existingIds.has(variant.id)) {
+      out.push(variant);
+      existingIds.add(variant.id);
+    }
+  }
+  return out;
 }
 
 export function loadStrategyLabStorage(): PersistedStrategyLabState {
@@ -42,7 +67,7 @@ export function loadStrategyLabStorage(): PersistedStrategyLabState {
     const raw = localStorage.getItem(STRATEGY_LAB_STORAGE_KEY);
     if (!raw) return defaults;
     const parsed = JSON.parse(raw) as Partial<PersistedStrategyLabState>;
-    const strategies =
+    const rawStrategies =
       Array.isArray(parsed.strategies) && parsed.strategies.length > 0
         ? parsed.strategies
         : defaults.strategies;
@@ -62,6 +87,11 @@ export function loadStrategyLabStorage(): PersistedStrategyLabState {
           },
         }
       : createInitialPaperTradingState(defaultCostProfile);
+
+    const strategies = ensureExperimentalOptimizationVariants(rawStrategies).map((st) => ({
+      ...st,
+      promotionStatus: resolveEffectivePromotionStatus(st, paperState.enabledStrategyIds),
+    }));
     const journalEntries = Array.isArray(parsed.journalEntries) ? parsed.journalEntries : [];
     const backtestArchive = Array.isArray(parsed.backtestArchive)
       ? parsed.backtestArchive.slice(0, MAX_ARCHIVED_BACKTEST_SNAPSHOTS)

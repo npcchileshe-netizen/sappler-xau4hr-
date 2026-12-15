@@ -875,67 +875,88 @@ export function buildComparisonAndOosConclusion(
     };
   }
 
-  const ranked = [...report.rows].sort(
-    (a, b) =>
-      (b.outOfSampleMetrics.expectancyR ?? -999) -
-      (a.outOfSampleMetrics.expectancyR ?? -999)
-  );
+  const ranked = [...report.rows].sort((a, b) => {
+    if (a.isMinimumSampleMet !== b.isMinimumSampleMet) {
+      return a.isMinimumSampleMet ? -1 : 1;
+    }
+    return (b.outOfSampleMetrics.expectancyR ?? -999) - (a.outOfSampleMetrics.expectancyR ?? -999);
+  });
   const leader = ranked[0];
+  const fullTrades = leader.fullMetrics.totalClosedTrades;
   const oosTrades = leader.outOfSampleMetrics.totalClosedTrades;
   const oosExp = leader.outOfSampleMetrics.expectancyR ?? 0;
   const isExp = leader.inSampleMetrics.expectancyR ?? 0;
   const oosPositive = oosExp > 0 && oosTrades > 0;
   const overfitFlag =
     leader.overfittingRisk === 'HIGH' || (isExp > 0.2 && oosExp <= 0 && oosTrades > 0);
-  const lowOosSample = oosTrades < 15;
+  const belowMin30 = fullTrades < 30;
+  const lowOosSample = oosTrades < 30;
 
-  const verdictTag = overfitFlag
-    ? 'OVERFITTING WARNING'
-    : lowOosSample
-      ? 'SMALL OOS SAMPLE'
-      : oosPositive
-        ? 'OOS EDGE HELD'
-        : 'NO OOS EDGE YET';
+  const verdictTag = belowMin30
+    ? 'INSUFFICIENT DATA (<30)'
+    : lowOosSample && oosPositive
+      ? 'INSUFFICIENT OOS (<30)'
+      : overfitFlag
+        ? 'OVERFITTING WARNING'
+        : oosPositive
+          ? 'OOS EDGE HELD'
+          : 'NO OOS EDGE YET';
+
+  const deltaText = leader.deltaVsBaseline
+    ? ` vs Baseline (${leader.deltaVsBaseline.tradesDelta >= 0 ? '+' : ''}${leader.deltaVsBaseline.tradesDelta} trades, ${leader.deltaVsBaseline.netRDelta >= 0 ? '+' : ''}${leader.deltaVsBaseline.netRDelta.toFixed(2)}R net, OOS ${leader.deltaVsBaseline.oosExpectancyDeltaR !== null ? `${leader.deltaVsBaseline.oosExpectancyDeltaR >= 0 ? '+' : ''}${leader.deltaVsBaseline.oosExpectancyDeltaR.toFixed(2)}R` : 'N/A'}).`
+    : '';
 
   return {
     moduleId: 'strategy-comparison-oos',
     title: 'Strategy Comparison & Out-of-Sample Conclusion',
     verdictTag,
-    tone: overfitFlag
-      ? 'negative'
-      : lowOosSample
+    tone:
+      belowMin30 || lowOosSample
         ? 'caution'
-        : oosPositive
-          ? 'positive'
-          : 'negative',
-    summary: overfitFlag
-      ? `Warning: ${leader.strategy.name} (${leader.strategy.version}) worked in-sample (${fmtR(leader.inSampleMetrics.expectancyR)}) but turned negative out-of-sample (${fmtR(leader.outOfSampleMetrics.expectancyR)}) — signs of overfitting.`
-      : oosPositive
-        ? `${leader.strategy.name} (${leader.strategy.version}) leads on unseen out-of-sample bars (${fmtR(leader.outOfSampleMetrics.expectancyR)} expectancy across ${oosTrades} OOS trade(s)).${lowOosSample ? ' Sample size is still small — validate with forward paper trading.' : ''}`
-        : `None of the ${report.rows.length} compared versions delivered positive out-of-sample expectancy over these ${report.totalCommonBars} shared bars.`,
-    detected: `Window: ${report.totalCommonBars} common bars (${report.inSamplePct}% IS / ${report.outOfSamplePct}% OOS, ${report.walkForwardFoldCount} walk-forward folds). Leader OOS: ${fmtR(leader.outOfSampleMetrics.totalNetR)}, WR ${fmtPct(leader.outOfSampleMetrics.winRatePct)}.`,
+        : overfitFlag
+          ? 'negative'
+          : oosPositive
+            ? 'positive'
+            : 'negative',
+    summary: belowMin30
+      ? `Insufficient sample: leading candidate ${leader.strategy.name} (${leader.strategy.version}) logged only ${fullTrades} trade(s), below the 30-trade minimum research threshold.`
+      : lowOosSample && oosPositive
+        ? `Insufficient Out-of-Sample count: ${leader.strategy.name} (${leader.strategy.version}) posted ${fmtR(leader.outOfSampleMetrics.expectancyR)} in OOS but logged only ${oosTrades} OOS trade(s) (< 30 OOS minimum required before positive recommendation).`
+        : overfitFlag
+          ? `Warning: ${leader.strategy.name} (${leader.strategy.version}) worked in-sample (${fmtR(leader.inSampleMetrics.expectancyR)}) but turned negative out-of-sample (${fmtR(leader.outOfSampleMetrics.expectancyR)}) — signs of overfitting.`
+          : oosPositive
+            ? `${leader.strategy.name} (${leader.strategy.version}) leads on unseen out-of-sample bars (${fmtR(leader.outOfSampleMetrics.expectancyR)} across ${oosTrades} OOS trade(s))${deltaText}${fullTrades < 50 ? ' Note: 30+ trades meets minimum research screening only and does not alone guarantee durability.' : ''}`
+            : `None of the ${report.rows.length} compared versions delivered positive out-of-sample expectancy over these ${report.totalCommonBars} shared bars.`,
+    detected: `Common window: ${report.totalCommonBars} bars (${report.inSamplePct}% IS / ${report.outOfSamplePct}% OOS, ${report.walkForwardFoldCount} WF folds, ${report.incompleteBarsExcluded} incomplete bar(s) excluded). Leader: ${fullTrades} total / ${oosTrades} OOS trades, OOS Net ${fmtR(leader.outOfSampleMetrics.totalNetR)}.`,
     meaning:
-      'A trustworthy strategy should stay reasonably consistent between in-sample development bars and unseen out-of-sample bars rather than collapsing on new data.',
-    keyPositive: `All ${report.rows.length} version(s) were benchmarked fairly on identical verified candles and execution costs.`,
-    contradiction: overfitFlag
-      ? `In-sample expectancy (${fmtR(leader.inSampleMetrics.expectancyR)}) collapsed to ${fmtR(leader.outOfSampleMetrics.expectancyR)} out-of-sample.`
-      : lowOosSample
-        ? `Only ${oosTrades} out-of-sample trade(s) captured (<15 minimum), leaving edge unconfirmed.`
-        : 'Walk-forward history remains backward-looking and requires live forward paper validation.',
-    keyRisk: overfitFlag
-      ? 'Promoting an in-sample winner that fails out-of-sample usually results in immediate live drawdowns.'
-      : lowOosSample
-        ? `Only ${oosTrades} out-of-sample trade(s) occurred — too few to prove long-term durability.`
-        : 'Even passing out-of-sample tests must be monitored in forward paper trading for regime changes.',
+      'True rule improvements must beat or hold against the unmodified Version 0 Baseline out-of-sample across >= 30 OOS trades, not merely generate more trades in-sample.',
+    keyPositive: `All ${report.rows.length} version(s) ran over identical verified candles and modeled ECN friction (historical macro news marked unavailable).`,
+    contradiction: belowMin30
+      ? `Only ${fullTrades} closed trade(s) occurred (<30 minimum research threshold).`
+      : overfitFlag
+        ? `In-sample expectancy (${fmtR(leader.inSampleMetrics.expectancyR)}) collapsed to ${fmtR(leader.outOfSampleMetrics.expectancyR)} out-of-sample.`
+        : lowOosSample
+          ? `Only ${oosTrades} out-of-sample trade(s) captured (<30 OOS minimum), leaving positive durability unconfirmed.`
+          : 'Higher backtest return on one rule tweak never justifies overwriting Baseline without sustained forward Paper Desk confirmation.',
+    keyRisk: belowMin30
+      ? 'Drawing optimization conclusions from fewer than 30 completed trades leads directly to random noise fitting.'
+      : overfitFlag
+        ? 'Promoting an in-sample winner that fails out-of-sample usually results in immediate live drawdowns.'
+        : lowOosSample
+          ? `Only ${oosTrades} out-of-sample trade(s) occurred (< 30 OOS required before a positive recommendation).`
+          : 'Remember: 30 OOS trades is a minimum research gate only and historical macro event spikes remain untested.',
     nextAction:
-      oosPositive && !overfitFlag
-        ? `Promote ${leader.strategy.name} (${leader.strategy.version}) to Paper Desk for live forward validation.`
-        : 'Simplify rules to reduce curve-fitting, run Deep Fetch (500 Bars), and re-test out-of-sample.',
+      belowMin30 || (lowOosSample && oosPositive)
+        ? 'Load extended paginated Twelve Data history (5,000–15,000 bars) or accumulate forward Paper Desk samples before selecting any rule change.'
+        : oosPositive && !overfitFlag
+          ? `Keep Version 0 Baseline unchanged; review per-version RETAIN / INVESTIGATE verdicts and track candidate in Paper Desk.`
+          : 'REJECT experimental relaxations that fail OOS and preserve Version 0 Baseline unmodified.',
     finalDecision: 'WAIT',
-    confidence: oosTrades >= 30 && !overfitFlag ? 'HIGH' : oosTrades >= 15 ? 'MODERATE' : 'LOW',
-    confidenceReason: `Leader recorded ${oosTrades} out-of-sample trade(s) across ${report.walkForwardFoldCount} walk-forward folds.`,
-    dataStatusNote: lowOosSample
-      ? 'Out-of-sample trade count is below 15 — treat rankings as preliminary.'
-      : null,
+    confidence: fullTrades >= 50 && oosTrades >= 30 && !overfitFlag ? 'HIGH' : fullTrades >= 30 && oosTrades >= 30 ? 'MODERATE' : 'LOW',
+    confidenceReason: `Leader: ${fullTrades} completed trade(s), ${oosTrades} OOS trade(s) across ${report.walkForwardFoldCount} walk-forward folds.`,
+    dataStatusNote:
+      belowMin30 || lowOosSample
+        ? `Below reliability threshold (${fullTrades} full / ${oosTrades} OOS vs 30 OOS minimum) — do not make positive recommendation.`
+        : null,
   };
 }

@@ -15,6 +15,26 @@ export type StrategyLifecycleStatus =
   | 'PAPER_TESTING'
   | 'ARCHIVED';
 
+export type StrategyPromotionStatus =
+  | 'RESEARCH'
+  | 'FAILED'
+  | 'AWAITING_APPROVAL'
+  | 'PAPER_TRADING'
+  | 'REJECTED'
+  | 'LIVE_ELIGIBLE';
+
+export interface StrategyPromotionRecord {
+  readonly status: StrategyPromotionStatus;
+  readonly updatedAtUtc: string;
+  readonly updatedBy: 'VALIDATION_GATE' | 'OWNER_MANUAL';
+  readonly gatePassed: boolean;
+  readonly blockedReasons: ReadonlyArray<string>;
+  readonly decisionNote: string;
+  readonly approvedForPaperAtUtc?: string | null;
+  readonly approvedForLiveAtUtc?: string | null;
+  readonly evaluatedRunId?: string | null;
+}
+
 export type TradingSessionBucket = 'ASIA' | 'LONDON' | 'NEW_YORK' | 'OFF_HOURS';
 
 export type StrategyMarketRegime =
@@ -110,6 +130,16 @@ export interface StrategyVersion {
   readonly rules: StrategyRulesConfig;
   readonly createdAtUtc: string;
   readonly updatedAtUtc: string;
+  readonly promotionStatus?: StrategyPromotionStatus;
+  readonly promotionAudit?: StrategyPromotionRecord;
+  readonly optimizationRole?:
+    | 'BASELINE'
+    | 'OPT_A_M15'
+    | 'OPT_B_SR'
+    | 'OPT_C_COMBINED'
+    | 'OPT_D_SWEEP'
+    | 'STRICT'
+    | 'CUSTOM';
 }
 
 export interface ExecutionCostProfile {
@@ -129,14 +159,19 @@ export interface TimeframeProvenance {
   readonly provider: MarketProviderName | 'UNAVAILABLE';
   readonly barCount: number;
   readonly closedBarCount: number;
+  readonly incompleteBarCount: number;
   readonly oldestBarUtc: string | null;
   readonly newestBarUtc: string | null;
+  readonly coverageHours: number;
+  readonly coverageDays: number;
   readonly fetchedAtUtc: string | null;
   readonly fetchedAtEpochMs: number | null;
   readonly ageMinutes: number | null;
   readonly isStale: boolean;
   readonly fromCache: boolean;
   readonly missingCandlesCount: number;
+  readonly gapSamples: ReadonlyArray<string>;
+  readonly pagesFetched: number;
   readonly warning: string | null;
 }
 
@@ -147,6 +182,7 @@ export interface DataProvenanceBundle {
   readonly overlappingStartUtc: string | null;
   readonly overlappingEndUtc: string | null;
   readonly overlappingPrimaryBars: number;
+  readonly overlappingCoverageDays: number;
   readonly hasMissingData: boolean;
   readonly warnings: ReadonlyArray<string>;
 }
@@ -159,8 +195,12 @@ export interface BacktestDateRangeRequest {
 export interface TimeframeCoverageItem {
   readonly timeframe: TimeframeCode;
   readonly barCount: number;
+  readonly incompleteBarsExcluded: number;
+  readonly missingGapsCount: number;
+  readonly gapSamples: ReadonlyArray<string>;
   readonly oldestUtc: string | null;
   readonly newestUtc: string | null;
+  readonly coverageDays: number;
   readonly coversRequestedRange: boolean;
 }
 
@@ -417,6 +457,7 @@ export interface PerformanceMetrics {
   readonly grossProfitUsd: number;
   readonly grossLossUsd: number;
   readonly avgAchievedRR: number | null;
+  readonly avgPlannedRR: number | null;
   readonly expectancyR: number | null;
   readonly profitFactor: number | null;
   readonly maxDrawdownR: number;
@@ -425,6 +466,7 @@ export interface PerformanceMetrics {
   readonly totalCostR: number;
   readonly totalNetR: number;
   readonly totalNetPnlUsd: number;
+  readonly netReturnPct: number;
   readonly maxConsecutiveWins: number;
   readonly maxConsecutiveLosses: number;
   readonly tradesPerWeek: number | null;
@@ -526,6 +568,147 @@ export interface RuleEffectivenessReport {
   readonly researchNote: string;
 }
 
+export type ValidationCheckStatus = 'PASS' | 'FAIL' | 'INSUFFICIENT_DATA';
+
+export interface ValidationStageResult {
+  readonly stageKey:
+    | 'IN_SAMPLE'
+    | 'OUT_OF_SAMPLE'
+    | 'WALK_FORWARD'
+    | 'DRAWDOWN'
+    | 'CONSISTENCY';
+  readonly stageNumber: 1 | 2 | 3 | 4 | 5;
+  readonly title: string;
+  readonly scope: 'TRAINING' | 'VALIDATION';
+  readonly status: ValidationCheckStatus;
+  readonly summary: string;
+  readonly detail: string;
+}
+
+export interface MultiFactorScorePenalty {
+  readonly code: string;
+  readonly label: string;
+  readonly points: number;
+  readonly reason: string;
+}
+
+export interface MultiFactorScoreBreakdown {
+  readonly compositeScore: number;
+  readonly netReturnRank?: number;
+  readonly qualityRank?: number;
+  readonly rawEdgeScore: number;
+  readonly riskAdjustedScore: number;
+  readonly rewardToRiskScore: number;
+  readonly sampleSizeScore: number;
+  readonly oosValidationScore: number;
+  readonly walkForwardScore: number;
+  readonly consistencyScore: number;
+  readonly penalties: ReadonlyArray<MultiFactorScorePenalty>;
+  readonly totalPenaltyPoints: number;
+  readonly disqualifiedReason: string | null;
+}
+
+export interface ValidationSuiteResult {
+  readonly passedValidation: boolean;
+  readonly recommendedGateStatus: StrategyPromotionStatus;
+  readonly hardDisqualified: boolean;
+  readonly blockingReasons: ReadonlyArray<string>;
+  readonly stages: ReadonlyArray<ValidationStageResult>;
+  readonly trainingSummary: string;
+  readonly validationSummary: string;
+  readonly score: MultiFactorScoreBreakdown;
+}
+
+export type FailureRootDriver =
+  | 'POOR_ENTRY_TIMING'
+  | 'PREMATURE_STOP_LOSS'
+  | 'WEAK_REWARD_TO_RISK_OR_COSTS'
+  | 'ADVERSE_MARKET_CONDITIONS'
+  | 'OVERTRADING_LOW_QUALITY'
+  | 'SMALL_SAMPLE_NOISE'
+  | 'NO_NET_LOSS';
+
+export interface ParameterDiagnosticFinding {
+  readonly parameter: string;
+  readonly currentValue: string;
+  readonly impact: 'NEGATIVE' | 'MIXED' | 'INSUFFICIENT_DATA';
+  readonly evidence: string;
+}
+
+export interface StrategyDiagnosisReport {
+  readonly generatedAtUtc: string;
+  readonly strategyId: string;
+  readonly strategyVersion: string;
+  readonly isFailedOrUnprofitable: boolean;
+  readonly primaryLossDriver: FailureRootDriver;
+  readonly whyLostMoney: string;
+  readonly lossBreakdown: {
+    readonly totalClosedTrades: number;
+    readonly totalLosses: number;
+    readonly quickAdverseStopsCount: number;
+    readonly quickAdverseStopsPct: number | null;
+    readonly reachedFavorableThenStoppedCount: number;
+    readonly reachedFavorableThenStoppedPct: number | null;
+    readonly reached1RBeforeStopCount: number;
+    readonly totalGrossR: number;
+    readonly totalCostR: number;
+    readonly costShareOfNetLossPct: number | null;
+    readonly avgPlannedRR: number | null;
+    readonly avgAchievedRR: number | null;
+    readonly actualWinRatePct: number | null;
+    readonly requiredBreakevenWinRatePct: number | null;
+    readonly winRateShortfallPct: number | null;
+  };
+  readonly marketConditionsDiagnosis: {
+    readonly trendingTrades: number;
+    readonly trendingNetR: number;
+    readonly trendingExpectancyR: number | null;
+    readonly rangingTrades: number;
+    readonly rangingNetR: number;
+    readonly rangingExpectancyR: number | null;
+    readonly transitionalTrades: number;
+    readonly transitionalNetR: number;
+    readonly transitionalExpectancyR: number | null;
+    readonly betterMarketType: 'TRENDING' | 'RANGING' | 'TRANSITIONAL' | 'INCONCLUSIVE';
+    readonly summary: string;
+  };
+  readonly sessionDiagnosis: {
+    readonly weakestSession: string | null;
+    readonly weakestSessionNetR: number | null;
+    readonly weakestSessionExpectancyR: number | null;
+    readonly strongestSession: string | null;
+    readonly strongestSessionNetR: number | null;
+    readonly summary: string;
+  };
+  readonly economicNewsConcentration: {
+    readonly status: 'UNAVAILABLE_IN_BACKTEST' | 'EVALUATED_FROM_LIVE_PAPER';
+    readonly londonNyOverlapStopCount: number;
+    readonly londonNyOverlapStopPct: number | null;
+    readonly summary: string;
+  };
+  readonly entryFrequencyDiagnosis: {
+    readonly tradesPerMonth: number | null;
+    readonly tradesPerWeek: number | null;
+    readonly avgHoldingBars: number | null;
+    readonly baselineTradesPerMonth: number | null;
+    readonly overtradingFlag: boolean;
+    readonly summary: string;
+  };
+  readonly contributingParameters: ReadonlyArray<ParameterDiagnosticFinding>;
+}
+
+export type StrategyOverallVerdict = 'PROFITABLE' | 'UNPROFITABLE' | 'INCONCLUSIVE';
+
+export interface FinalStrategyConclusion {
+  readonly overallVerdict: StrategyOverallVerdict;
+  readonly performance: string;
+  readonly mainWeakness: string;
+  readonly improvementRequired: string;
+  readonly validationStatus: string;
+  readonly recommendedAction: string;
+  readonly actionCategory: 'CONTINUE_RESEARCH' | 'REJECT' | 'PROCEED_TO_PAPER';
+}
+
 export interface BacktestRunResult {
   readonly runId: string;
   readonly environment: 'HYPOTHETICAL_BACKTEST';
@@ -543,7 +726,11 @@ export interface BacktestRunResult {
   readonly equityCurve: ReadonlyArray<EquityPoint>;
   readonly metrics: PerformanceMetrics;
   readonly waitAudit: WaitEffectivenessReport;
+  readonly diagnosis?: StrategyDiagnosisReport;
+  readonly validationAudit?: ValidationSuiteResult;
+  readonly finalConclusion?: FinalStrategyConclusion;
   readonly executedAtUtc: string;
+  readonly newsLimitationNote?: string;
   readonly disclaimer: string;
 }
 
@@ -563,6 +750,8 @@ export interface ArchivedBacktestSnapshot {
   readonly opportunitySummary: OpportunityLifecycleSummary;
   readonly coverageCheck: BacktestCoverageCheck;
   readonly equityCurve: ReadonlyArray<EquityPoint>;
+  readonly finalConclusion?: FinalStrategyConclusion;
+  readonly passedValidation?: boolean;
 }
 
 export interface WalkForwardFoldResult {
@@ -580,6 +769,51 @@ export interface WalkForwardFoldResult {
   readonly testWinRatePct: number | null;
 }
 
+export type ResearchVerdictDecision =
+  | 'RETAIN'
+  | 'INVESTIGATE'
+  | 'REJECT'
+  | 'INSUFFICIENT DATA';
+
+export interface StrategyVersionResearchVerdict {
+  readonly keyFinding: string;
+  readonly supportingEvidence: string;
+  readonly mainRisk: string;
+  readonly tradingImplication: string;
+  readonly nextAction: string;
+  readonly finalVerdict: ResearchVerdictDecision;
+}
+
+export interface BaselineComparisonDelta {
+  readonly baselineStrategyId: string;
+  readonly baselineVersion: string;
+  readonly tradesDelta: number;
+  readonly winRateDeltaPct: number | null;
+  readonly netRDelta: number;
+  readonly netReturnDeltaPct: number;
+  readonly expectancyDeltaR: number | null;
+  readonly profitFactorDelta: number | null;
+  readonly maxDrawdownDeltaR: number;
+  readonly oosExpectancyDeltaR: number | null;
+}
+
+export type ResearchWarningCode =
+  | 'INSUFFICIENT_TRADE_SAMPLE'
+  | 'INSUFFICIENT_OOS_SAMPLE'
+  | 'INCOMPLETE_HISTORICAL_COVERAGE'
+  | 'MISSING_CANDLES_OR_GAPS'
+  | 'UNVERIFIED_OR_CACHED_DATA'
+  | 'UNAVAILABLE_HISTORICAL_NEWS'
+  | 'EXCESSIVE_OPTIMISATION_RISK'
+  | 'WEAK_OOS_PERFORMANCE';
+
+export interface ResearchWarningItem {
+  readonly code: ResearchWarningCode;
+  readonly severity: 'WARNING' | 'CRITICAL' | 'INFO';
+  readonly title: string;
+  readonly detail: string;
+}
+
 export interface StrategyComparisonRow {
   readonly strategy: StrategyVersion;
   readonly fullMetrics: PerformanceMetrics;
@@ -590,6 +824,15 @@ export interface StrategyComparisonRow {
   readonly oosRetentionPct: number | null;
   readonly overfittingRisk: 'LOW' | 'MODERATE' | 'HIGH' | 'INSUFFICIENT_SAMPLE';
   readonly overfittingNote: string;
+  readonly isMinimumSampleMet: boolean;
+  readonly isOosMinimumMet: boolean;
+  readonly deltaVsBaseline: BaselineComparisonDelta | null;
+  readonly researchVerdict: StrategyVersionResearchVerdict;
+  readonly diagnosis: StrategyDiagnosisReport;
+  readonly validationAudit: ValidationSuiteResult;
+  readonly finalConclusion: FinalStrategyConclusion;
+  readonly improvesOnV0: boolean;
+  readonly improvementNote: string;
   readonly equityCurve: ReadonlyArray<EquityPoint>;
 }
 
@@ -597,16 +840,62 @@ export interface StrategyComparisonReport {
   readonly generatedAtUtc: string;
   readonly environment: 'HYPOTHETICAL_BACKTEST';
   readonly symbol: string;
+  readonly primaryTimeframe: TimeframeCode;
+  readonly baselineStrategyId: string | null;
   readonly commonWindowStartUtc: string | null;
   readonly commonWindowEndUtc: string | null;
+  readonly requestedStartDateUtc: string | null;
+  readonly requestedEndDateUtc: string | null;
+  readonly requestedExceedsAvailable: boolean;
+  readonly coverageWarning: string | null;
   readonly totalCommonBars: number;
+  readonly incompleteBarsExcluded: number;
   readonly inSamplePct: number;
   readonly outOfSamplePct: number;
   readonly walkForwardFoldCount: number;
   readonly costProfile: ExecutionCostProfile;
   readonly provenance: DataProvenanceBundle;
   readonly rows: ReadonlyArray<StrategyComparisonRow>;
+  readonly warnings: ReadonlyArray<ResearchWarningItem>;
+  readonly overallFinalConclusion: FinalStrategyConclusion;
+  readonly newsLimitationNote: string;
   readonly disclaimer: string;
+}
+
+export interface OptimizerCandidateResult {
+  readonly candidateKey: string;
+  readonly label: string;
+  readonly parameterDeltaSummary: string;
+  readonly comparisonRow: StrategyComparisonRow;
+  readonly compositeScore: number;
+  readonly qualityRank: number;
+  readonly netReturnRank: number;
+  readonly improvedOverV0: boolean;
+  readonly improvementSummary: string;
+}
+
+export interface StrategyOptimizationReport {
+  readonly generatedAtUtc: string;
+  readonly symbol: string;
+  readonly primaryTimeframe: TimeframeCode;
+  readonly baseStrategyId: string;
+  readonly baseStrategyVersion: string;
+  readonly commonWindowStartUtc: string | null;
+  readonly commonWindowEndUtc: string | null;
+  readonly totalCommonBars: number;
+  readonly incompleteBarsExcluded: number;
+  readonly inSamplePct: number;
+  readonly outOfSamplePct: number;
+  readonly walkForwardFoldCount: number;
+  readonly costProfile: ExecutionCostProfile;
+  readonly baselineRow: StrategyComparisonRow;
+  readonly candidates: ReadonlyArray<OptimizerCandidateResult>;
+  readonly bestQualityCandidateKey: string | null;
+  readonly highestNetReturnCandidateKey: string | null;
+  readonly anyCandidatePassedGate: boolean;
+  readonly summaryNote: string;
+  readonly finalConclusion: FinalStrategyConclusion;
+  readonly warnings: ReadonlyArray<ResearchWarningItem>;
 }
 
 export interface PaperSignalLogEntry {

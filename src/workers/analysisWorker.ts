@@ -32,6 +32,13 @@ function buildCacheKey(input: XauAnalysisInput, context: AnalysisContextMeta): s
     .slice(0, 6)
     .map((n) => n?.id ?? '')
     .join('|');
+  const riskSig = input.riskSettings
+    ? `${input.riskSettings.accountBalance}:${input.riskSettings.accountEquity ?? ''}:${input.riskSettings.riskPercent}:${input.riskSettings.maxDailyDrawdownPercent}:${input.riskSettings.externalOpenPositionsCount ?? 0}:${input.riskSettings.externalOpenRiskUsd ?? 0}`
+    : 'norisk';
+  const specSig = input.brokerSpec
+    ? `${input.brokerSpec.verifiedByUser}:${input.brokerSpec.contractSize ?? ''}:${input.brokerSpec.tickValue ?? ''}:${input.brokerSpec.updatedAtUtc}`
+    : 'nospec';
+  const openCount = Array.isArray(input.openTrades) ? input.openTrades.length : 0;
   return [
     context.parameterVersion || ANALYTICAL_PARAMETER_VERSION,
     context.manualLevelsVersion,
@@ -43,6 +50,9 @@ function buildCacheKey(input: XauAnalysisInput, context: AnalysisContextMeta): s
     input.primaryTimeframe ?? 'D1',
     input.instrument.currentPrice.toFixed(input.instrument.decimalPlaces),
     input.connectionState.status,
+    riskSig,
+    specSig,
+    openCount,
     h4Candles.length,
     confirmedH4Count,
     lastH4

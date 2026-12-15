@@ -27,6 +27,10 @@ import { MarketDataStatusBadge } from '../components/common/MarketDataStatusBadg
 import { deriveMarketApiStatus } from '../utils/safeData';
 import { formatZambiaCat } from '../utils/timezone';
 import { buildStrategyLabOverviewConclusion } from '../engine/conclusions/strategyLabConclusions';
+import {
+  PROMOTION_STATUS_META,
+  resolveEffectivePromotionStatus,
+} from '../engine/strategyLab/validationEngine';
 import type { StrategyLifecycleStatus } from '../engine/strategyLab/types';
 import type { TimeframeCode } from '../types/argon';
 
@@ -199,6 +203,21 @@ export function StrategyLabScreen() {
                 {statusMeta.label}
               </span>
               {(() => {
+                const promoStatus = resolveEffectivePromotionStatus(
+                  activeStrategy,
+                  paperState.enabledStrategyIds
+                );
+                const promoMeta = PROMOTION_STATUS_META[promoStatus];
+                return (
+                  <span
+                    className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${promoMeta.badgeClass}`}
+                    title={promoMeta.description}
+                  >
+                    Gate: {promoMeta.label}
+                  </span>
+                );
+              })()}
+              {(() => {
                 const labApi = deriveMarketApiStatus(
                   connectionState,
                   seriesCache ?? {},
@@ -253,16 +272,29 @@ export function StrategyLabScreen() {
               type="button"
               disabled={deepFetch.isFetching}
               onClick={() =>
-                void deepFetchHistoricalBars(activeStrategy.instrument, requiredTfs, 500)
+                void deepFetchHistoricalBars(activeStrategy.instrument, requiredTfs, 15000)
               }
+              title="Paginates M15 up to 15,000 bars (~5 months, 3 credits) plus 5,000 bars on H1 (~7m) & H4 (~2.7y)"
               className="px-3 py-1.5 rounded-lg bg-[#5E72E4] hover:bg-[#4F63D8] disabled:opacity-60 text-xs font-bold text-white inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RefreshCw className={`w-3.5 h-3.5 ${deepFetch.isFetching ? 'animate-spin' : ''}`} />
               <span>
                 {deepFetch.isFetching
-                  ? `Fetching (${deepFetch.completedCount}/${deepFetch.totalCount})`
-                  : 'Deep Fetch (500 Bars)'}
+                  ? `Loading (${deepFetch.completedCount}/${deepFetch.totalCount})`
+                  : 'Load Max History (15k M15)'}
               </span>
+            </button>
+
+            <button
+              type="button"
+              disabled={deepFetch.isFetching}
+              onClick={() =>
+                void deepFetchHistoricalBars(activeStrategy.instrument, requiredTfs, 5000)
+              }
+              title="Single-page maximum per timeframe (5,000 bars = 1 credit each)"
+              className="px-2.5 py-1.5 rounded-lg bg-[#1E293B] hover:bg-[#283548] disabled:opacity-60 text-xs font-bold text-[#11CDEF] inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <span>Load 5,000 / TF</span>
             </button>
 
             <button
@@ -304,26 +336,55 @@ export function StrategyLabScreen() {
             .map((tf) => {
               const info = provenance.timeframes[tf];
               const count = info?.closedBarCount ?? 0;
+              const incCount = info?.incompleteBarCount ?? 0;
+              const gaps = info?.missingCandlesCount ?? 0;
+              const covDays = info?.coverageDays ?? 0;
+              const covHours = info?.coverageHours ?? 0;
               const color =
-                count >= 120
+                count >= 1000
                   ? 'text-[#00E676]'
-                  : count >= 40
+                  : count >= 200
                     ? 'text-[#11CDEF]'
                     : 'text-[#FFD700]';
               return (
                 <div
                   key={tf}
-                  className="flex items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg bg-[#090D1A] border border-[#1E293B]"
+                  className="px-2.5 py-1.5 rounded-lg bg-[#090D1A] border border-[#1E293B] space-y-0.5 min-w-0"
                 >
-                  <span className="text-[#94A3B8] font-bold">
-                    {tf}{' '}
-                    <span className={`ml-1 ${color}`}>{count} bars</span>
-                  </span>
-                  <span className="text-[#64748B] truncate">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[#94A3B8] font-bold">
+                      {tf}{' '}
+                      <span className={`ml-1 ${color}`}>
+                        {count.toLocaleString()} closed
+                      </span>
+                    </span>
+                    <span className="text-[10px] text-[#64748B] truncate">
+                      {covDays >= 1
+                        ? `${covDays.toFixed(1)}d`
+                        : `${covHours.toFixed(1)}h`}
+                      {info?.fromCache
+                        ? ' · Cached'
+                        : info?.provider === 'Twelve Data'
+                          ? info.pagesFetched > 1
+                            ? ` · Verified (${info.pagesFetched}p)`
+                            : ' · Verified'
+                          : info?.provider && info.provider !== 'UNAVAILABLE'
+                            ? ` · ${info.provider}`
+                            : ''}
+                    </span>
+                  </div>
+                  <div className="text-[10px] text-[#64748B] truncate">
                     {info?.oldestBarUtc && info?.newestBarUtc
-                      ? `${info.oldestBarUtc.slice(5, 10)} → ${info.newestBarUtc.slice(5, 16)}`
+                      ? `${info.oldestBarUtc.slice(0, 10)} → ${info.newestBarUtc.slice(0, 16)} UTC`
                       : 'Not loaded'}
-                  </span>
+                  </div>
+                  {(incCount > 0 || gaps > 0) && (
+                    <div className="text-[10px] text-[#FFD700] truncate">
+                      {incCount > 0 ? `${incCount} forming excl.` : ''}
+                      {incCount > 0 && gaps > 0 ? ' · ' : ''}
+                      {gaps > 0 ? `${gaps} gap(s)` : ''}
+                    </div>
+                  )}
                 </div>
               );
             })}
@@ -335,13 +396,19 @@ export function StrategyLabScreen() {
           </div>
         )}
 
+        {!deepFetch.isFetching && deepFetch.paginationSummary && (
+          <div className="text-[11px] font-mono text-[#00E676]">
+            Latest Fetch: {deepFetch.paginationSummary}
+          </div>
+        )}
+
         {(provenance.warnings.length > 0 || deepFetch.lastError || storageWarning) && (
           <div className="rounded-lg bg-[#090D1A] border border-[#FFD700]/35 px-3 py-2 flex items-start gap-2 text-xs text-[#FFD700]">
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
             <div className="space-y-0.5">
               {deepFetch.lastError && <div>{deepFetch.lastError}</div>}
               {storageWarning && <div>{storageWarning}</div>}
-              {provenance.warnings.slice(0, 2).map((w, idx) => (
+              {provenance.warnings.slice(0, 3).map((w, idx) => (
                 <div key={idx}>{w}</div>
               ))}
             </div>

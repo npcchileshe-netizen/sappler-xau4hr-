@@ -634,7 +634,7 @@ export function WalkForwardBarChart({ rows }: { rows: ReadonlyArray<StrategyComp
   }
 
   const foldCount = rows[0].walkForwardFolds.length;
-  const colors = ['#11CDEF', '#5E72E4', '#FFD700', '#00E676'];
+  const colors = ['#11CDEF', '#5E72E4', '#FFD700', '#00E676', '#F97316'];
   const allVals = rows.flatMap((r) =>
     r.walkForwardFolds.map((f) => f.testExpectancyR ?? 0)
   );

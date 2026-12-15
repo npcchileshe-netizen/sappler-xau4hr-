@@ -15,6 +15,9 @@ import { useStrategyLabStore } from '../../store/useStrategyLabStore';
 import { useArgonStore } from '../../store/useArgonStore';
 import { buildDataProvenanceBundle } from '../../engine/strategyLab/evaluator';
 import { EquityDrawdownChart, TradeAnatomyChart } from './StrategyCharts';
+import { FinalStrategyConclusionCard } from './FinalStrategyConclusionCard';
+import { StrategyDiagnosisPanel } from './StrategyDiagnosisPanel';
+import { PROMOTION_STATUS_META, resolveEffectivePromotionStatus } from '../../engine/strategyLab/validationEngine';
 import { ModuleConclusionBar } from '../conclusions/ModuleConclusionBar';
 import {
   buildBacktestSummaryConclusion,
@@ -55,6 +58,7 @@ export function BacktestTab() {
     lastRuleEffectivenessReport,
     runBacktestForStrategy,
     runRuleEffectivenessForLastBacktest,
+    runFourVersionOptimizationStudy,
     promoteTradeToJournal,
     promoteRejectedToJournal,
     setActiveTab,
@@ -170,7 +174,7 @@ export function BacktestTab() {
       {/* Replay Controls, Date Range Selection & ECN Cost Profile */}
       <section className="bg-[#111827] border border-[#283548] rounded-xl p-4 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
+          <div className="min-w-0">
             <div className="text-[11px] font-mono font-bold uppercase tracking-wider text-[#FFD700]">
               HYPOTHETICAL SIMULATION · ZERO LOOK-AHEAD · CONSERVATIVE SL-FIRST TIE-BREAK
             </div>
@@ -179,11 +183,11 @@ export function BacktestTab() {
             </h2>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0 max-w-full">
             <select
               value={activeStrategy.id}
               onChange={(e) => setSelectedStrategyId(e.target.value)}
-              className="rounded-lg bg-[#090D1A] border border-[#283548] px-3 py-1.5 text-xs font-semibold text-[#F8FAFC]"
+              className="rounded-lg bg-[#090D1A] border border-[#283548] px-3 py-1.5 text-xs font-semibold text-[#F8FAFC] w-full sm:w-auto sm:max-w-[340px] max-w-full min-w-0 truncate"
             >
               {strategies.map((s) => (
                 <option key={s.id} value={s.id}>
@@ -234,7 +238,21 @@ export function BacktestTab() {
               onClick={() => applyQuickRange(null)}
               className="px-2.5 py-1.5 rounded-lg bg-[#090D1A] hover:bg-[#1E293B] border border-[#283548] text-[11px] font-mono text-[#CBD5E1] cursor-pointer"
             >
-              Full Verified Span
+              Max Verified
+            </button>
+            <button
+              type="button"
+              onClick={() => applyQuickRange(90)}
+              className="px-2.5 py-1.5 rounded-lg bg-[#090D1A] hover:bg-[#1E293B] border border-[#283548] text-[11px] font-mono text-[#CBD5E1] cursor-pointer"
+            >
+              Last 90D
+            </button>
+            <button
+              type="button"
+              onClick={() => applyQuickRange(60)}
+              className="px-2.5 py-1.5 rounded-lg bg-[#090D1A] hover:bg-[#1E293B] border border-[#283548] text-[11px] font-mono text-[#CBD5E1] cursor-pointer"
+            >
+              Last 60D
             </button>
             <button
               type="button"
@@ -251,7 +269,7 @@ export function BacktestTab() {
               Last 7D
             </button>
             <span className="text-[10px] font-mono text-[#64748B] ml-auto">
-              Available: {liveProvenance.overlappingStartUtc?.slice(0, 10) ?? '—'} →{' '}
+              Verified: {liveProvenance.overlappingStartUtc?.slice(0, 10) ?? '—'} →{' '}
               {liveProvenance.overlappingEndUtc?.slice(0, 10) ?? '—'}
             </span>
           </div>
@@ -433,9 +451,31 @@ export function BacktestTab() {
               <span className="text-[#94A3B8]">
                 Window: <strong className="text-[#CBD5E1]">{result.dateRangeStartUtc?.slice(0, 16) ?? '—'}</strong> →{' '}
                 <strong className="text-[#CBD5E1]">{result.dateRangeEndUtc?.slice(0, 16) ?? '—'} UTC</strong> ·{' '}
-                {result.barsReplayed} bars · {result.coverageCheck.sessionCount}/4 sessions
+                {result.barsReplayed.toLocaleString()} bars · {result.coverageCheck.sessionCount}/4 sessions
               </span>
             </div>
+
+            <div className="flex flex-wrap gap-2 text-[10px] font-mono tabular-nums">
+              {result.coverageCheck.timeframeCoverage.map((cov) => (
+                <span
+                  key={cov.timeframe}
+                  className="px-2 py-1 rounded bg-[#090D1A] border border-[#1E293B] text-[#94A3B8]"
+                >
+                  <strong className="text-[#F8FAFC]">{cov.timeframe}:</strong>{' '}
+                  {cov.barCount.toLocaleString()} closed ({cov.coverageDays.toFixed(1)}d)
+                  {cov.incompleteBarsExcluded > 0
+                    ? ` · ${cov.incompleteBarsExcluded} forming excl.`
+                    : ''}
+                  {cov.missingGapsCount > 0 ? ` · ${cov.missingGapsCount} gap(s)` : ''}
+                </span>
+              ))}
+            </div>
+
+            {result.newsLimitationNote && (
+              <div className="text-[11px] font-mono text-[#94A3B8]">
+                Macro News: {result.newsLimitationNote}
+              </div>
+            )}
 
             {result.coverageCheck.truncationWarning && (
               <div className="rounded-lg bg-[#090D1A] border border-[#FFD700]/40 px-3 py-2 flex items-start gap-2 text-xs text-[#FFD700]">
@@ -453,7 +493,7 @@ export function BacktestTab() {
                 <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
                   <div className="border-r border-[#1E293B] pr-3 last:border-r-0">
                     <div className="text-[10px] uppercase tracking-wider text-[#64748B] font-bold">
-                      Total Net R
+                      Total Net R / Return
                     </div>
                     <div
                       className={`text-lg font-mono font-extrabold tabular-nums mt-0.5 ${
@@ -461,7 +501,11 @@ export function BacktestTab() {
                       }`}
                     >
                       {result.metrics.totalNetR >= 0 ? '+' : ''}
-                      {result.metrics.totalNetR.toFixed(2)}R
+                      {result.metrics.totalNetR.toFixed(2)}R{' '}
+                      <span className="text-xs font-bold">
+                        ({result.metrics.netReturnPct >= 0 ? '+' : ''}
+                        {result.metrics.netReturnPct.toFixed(2)}%)
+                      </span>
                     </div>
                     <div className="text-[10px] font-mono text-[#94A3B8]">
                       Gross {result.metrics.totalGrossR.toFixed(2)}R · Cost -{result.metrics.totalCostR.toFixed(2)}R
@@ -538,6 +582,31 @@ export function BacktestTab() {
                   environment="HYPOTHETICAL_BACKTEST"
                 />
               </section>
+
+              {result.finalConclusion && (
+                <FinalStrategyConclusionCard
+                  title={`${result.strategy.name} (${result.strategy.version})`}
+                  subtitle={`Replayed ${result.barsReplayed.toLocaleString()} closed bars · ${result.dateRangeStartUtc?.slice(0, 10) ?? '—'} → ${result.dateRangeEndUtc?.slice(0, 10) ?? '—'} UTC`}
+                  conclusion={result.finalConclusion}
+                  promotionStatus={
+                    strategies.find((s) => s.id === result.strategy.id)?.promotionStatus ??
+                    resolveEffectivePromotionStatus(result.strategy)
+                  }
+                />
+              )}
+
+              {result.diagnosis && result.validationAudit && (
+                <StrategyDiagnosisPanel
+                  strategyLabel={`${result.strategy.name} (${result.strategy.version}) · Gate Status: ${
+                    PROMOTION_STATUS_META[
+                      strategies.find((s) => s.id === result.strategy.id)?.promotionStatus ??
+                        resolveEffectivePromotionStatus(result.strategy)
+                    ].label
+                  }`}
+                  diagnosis={result.diagnosis}
+                  validationAudit={result.validationAudit}
+                />
+              )}
 
               <div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
                 <section className="lg:col-span-7 bg-[#111827] border border-[#283548] rounded-xl p-4 space-y-3">
@@ -1001,20 +1070,32 @@ export function BacktestTab() {
                     Tests relaxing one rule at a time over the exact same verified period ({result.barsReplayed} bars) without automatically changing your strategy.
                   </p>
                 </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    runRuleEffectivenessForLastBacktest();
-                  }}
-                  className="px-4 py-2 rounded-lg bg-[#5E72E4] hover:bg-[#4F63D8] text-xs font-bold text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
-                >
-                  <FlaskConical className="w-3.5 h-3.5" />
-                  <span>
-                    {lastRuleEffectivenessReport
-                      ? 'Re-Run Counterfactual Analysis'
-                      : 'Run Rule Effectiveness Analysis'}
-                  </span>
-                </button>
+                <div className="flex flex-wrap items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      runRuleEffectivenessForLastBacktest();
+                    }}
+                    className="px-4 py-2 rounded-lg bg-[#5E72E4] hover:bg-[#4F63D8] text-xs font-bold text-white inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <FlaskConical className="w-3.5 h-3.5" />
+                    <span>
+                      {lastRuleEffectivenessReport
+                        ? 'Re-Run Counterfactual Analysis'
+                        : 'Run Rule Effectiveness Analysis'}
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      runFourVersionOptimizationStudy({ dateRangeOverride: backtestDateRange });
+                      setActiveTab('COMPARE');
+                    }}
+                    className="px-3.5 py-2 rounded-lg bg-[#00E676] hover:bg-[#00C864] text-xs font-extrabold text-[#060913] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                  >
+                    <span>Compare 4 Versions (0 · A · B · C)</span>
+                  </button>
+                </div>
               </div>
 
               <ModuleConclusionBar conclusion={ruleEffectivenessConclusion} compact />

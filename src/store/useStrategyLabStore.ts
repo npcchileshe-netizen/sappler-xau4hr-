@@ -7,15 +7,28 @@ import {
 } from '../types/argon';
 import {
   buildArchivedBacktestSnapshot,
+  runControlledMultiFactorOptimizer,
   runHistoricalBacktest,
   runStrategyComparisonAndWalkForward,
   stepPaperTradingForwardTest,
 } from '../engine/strategyLab/backtestEngine';
+import {
+  PROMOTION_STATUS_META,
+  evaluatePromotionTransition,
+  resolveEffectivePromotionStatus,
+} from '../engine/strategyLab/validationEngine';
 import { runRuleEffectivenessReport } from '../engine/strategyLab/ruleEffectiveness';
 import {
+  EXPERIMENT_001_OPT_A_ID,
+  EXPERIMENT_001_OPT_B_ID,
+  EXPERIMENT_001_OPT_C_ID,
+  EXPERIMENT_001_OPT_D_ID,
+  EXPERIMENT_001_STRATEGY_ID,
   bumpStrategyVersionString,
+  createControlledOptimizationSuite,
   createExperiment001Preset,
   createInitialPaperTradingState,
+  createV0VsOptDPair,
 } from '../engine/strategyLab/presets';
 import {
   MAX_ARCHIVED_BACKTEST_SNAPSHOTS,
@@ -32,17 +45,21 @@ import type {
   BacktestRunResult,
   ExecutionCostProfile,
   JournalEntry,
+  OptimizerCandidateResult,
   PaperTradingState,
   RejectedOpportunityRecord,
   RuleEffectivenessReport,
   StrategyComparisonReport,
+  StrategyComparisonRow,
   StrategyLifecycleStatus,
+  StrategyOptimizationReport,
+  StrategyPromotionStatus,
   StrategyRulesConfig,
   StrategyTradeRecord,
   StrategyVersion,
   WaitAuditItem,
 } from '../engine/strategyLab/types';
-import { useArgonStore } from './useArgonStore';
+import { savePersistedSeriesCache, useArgonStore } from './useArgonStore';
 import { validateIncomingCandles } from '../utils/safeData';
 
 export type StrategyLabPrimaryTab =
@@ -64,6 +81,7 @@ interface DeepFetchProgressState {
   totalCount: number;
   lastError: string | null;
   lastCompletedUtc: string | null;
+  paginationSummary?: string | null;
 }
 
 interface StrategyLabStoreState {
@@ -80,6 +98,7 @@ interface StrategyLabStoreState {
   lastBacktestResult: BacktestRunResult | null;
   lastRuleEffectivenessReport: RuleEffectivenessReport | null;
   lastComparisonReport: StrategyComparisonReport | null;
+  lastOptimizationReport: StrategyOptimizationReport | null;
   waitHorizonBars: number;
   deepFetch: DeepFetchProgressState;
   storageKb: number;
@@ -107,11 +126,16 @@ interface StrategyLabStoreState {
   }) => StrategyVersion;
   deleteStrategyVersion: (id: string) => void;
   resetExperiment001Preset: () => void;
+  ensureControlledOptimizationSuite: () => StrategyVersion[];
 
   deepFetchHistoricalBars: (
     symbol?: string,
     timeframes?: TimeframeCode[],
-    outputsize?: number
+    outputsize?: number,
+    options?: {
+      maxPages?: number;
+      startDateUtc?: string | null;
+    }
   ) => Promise<void>;
 
   runBacktestForStrategy: (
@@ -127,7 +151,45 @@ interface StrategyLabStoreState {
     inSamplePct?: number;
     walkForwardFoldCount?: number;
     costProfileOverride?: ExecutionCostProfile;
+    dateRangeOverride?: BacktestDateRangeRequest;
+    baselineStrategyId?: string;
   }) => StrategyComparisonReport | null;
+
+  runFourVersionOptimizationStudy: (params?: {
+    inSamplePct?: number;
+    walkForwardFoldCount?: number;
+    dateRangeOverride?: BacktestDateRangeRequest;
+  }) => StrategyComparisonReport | null;
+
+  ensureOptDVariant: () => StrategyVersion[];
+  runOptDComparisonStudy: (params?: {
+    inSamplePct?: number;
+    walkForwardFoldCount?: number;
+    dateRangeOverride?: BacktestDateRangeRequest;
+  }) => StrategyComparisonReport | null;
+
+  runControlledOptimizer: (params?: {
+    baseStrategyId?: string;
+    inSamplePct?: number;
+    walkForwardFoldCount?: number;
+    dateRangeOverride?: BacktestDateRangeRequest;
+  }) => StrategyOptimizationReport | null;
+
+  saveOptimizerCandidateAsResearch: (candidate: OptimizerCandidateResult) => StrategyVersion;
+
+  approveStrategyForPaperTrading: (
+    strategyId: string,
+    note?: string
+  ) => { ok: boolean; status?: StrategyPromotionStatus; error?: string };
+  rejectCandidateStrategy: (
+    strategyId: string,
+    reason?: string
+  ) => { ok: boolean; error?: string };
+  markStrategyLiveEligible: (
+    strategyId: string,
+    note?: string
+  ) => { ok: boolean; status?: StrategyPromotionStatus; error?: string };
+  returnStrategyToResearch: (strategyId: string) => void;
 
   togglePaperStrategyEnabled: (strategyId: string) => void;
   evaluatePaperTradingNow: () => number;
@@ -185,6 +247,7 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
   lastBacktestResult: null,
   lastRuleEffectivenessReport: null,
   lastComparisonReport: null,
+  lastOptimizationReport: null,
   waitHorizonBars: 16,
   deepFetch: {
     isFetching: false,
@@ -218,7 +281,13 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
     set((s) => ({
       strategies: s.strategies.map((st) =>
         st.id === strategyId
-          ? { ...st, status, updatedAtUtc: new Date().toISOString() }
+          ? {
+              ...st,
+              status,
+              promotionStatus:
+                status === 'ARCHIVED' ? 'REJECTED' : resolveEffectivePromotionStatus(st, s.paperState.enabledStrategyIds),
+              updatedAtUtc: new Date().toISOString(),
+            }
           : st
       ),
     }));
@@ -262,6 +331,19 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
       version: nextVersion,
       isPreset: false,
       status: 'DRAFT',
+      promotionStatus: 'RESEARCH',
+      promotionAudit: {
+        status: 'RESEARCH',
+        updatedAtUtc: nowUtc,
+        updatedBy: 'OWNER_MANUAL',
+        gatePassed: false,
+        blockedReasons: ['New version created in Research; run IS/OOS/WF validation before approval.'],
+        decisionNote: 'Immutable Research draft; never auto-promoted.',
+        approvedForPaperAtUtc: null,
+        approvedForLiveAtUtc: null,
+        evaluatedRunId: null,
+      },
+      optimizationRole: 'CUSTOM',
       hypothesis: params.hypothesis.trim(),
       changelog: params.changelog.trim() || `Saved ${nextVersion}`,
       instrument: params.instrument.trim().toUpperCase() || 'XAU/USD',
@@ -307,9 +389,8 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
   resetExperiment001Preset: () => {
     const defaults = buildDefaultStrategyLabState();
     const preset = createExperiment001Preset();
-    const others = get().strategies.filter(
-      (s) => s.id !== preset.id && s.id !== defaults.strategies[1].id
-    );
+    const defaultIds = new Set(defaults.strategies.map((d) => d.id));
+    const others = get().strategies.filter((s) => !defaultIds.has(s.id));
     set({
       strategies: [...defaults.strategies, ...others],
       selectedStrategyId: preset.id,
@@ -317,42 +398,93 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
     persistSnapshot(get, set);
   },
 
+  ensureControlledOptimizationSuite: () => {
+    const suite = createControlledOptimizationSuite();
+    const suiteById = new Map(suite.map((v) => [v.id, v]));
+    const current = get().strategies;
+    const existingIds = new Set(current.map((s) => s.id));
+    const missing = suite.filter((v) => !existingIds.has(v.id));
+
+    if (missing.length > 0) {
+      // Append only missing controlled copies; never modify Version 0 Baseline or auto-activate in Paper Desk
+      set((s) => ({
+        strategies: [...s.strategies, ...missing],
+      }));
+      persistSnapshot(get, set);
+    }
+
+    const updated = get().strategies;
+    const orderedIds = [
+      EXPERIMENT_001_STRATEGY_ID,
+      EXPERIMENT_001_OPT_A_ID,
+      EXPERIMENT_001_OPT_B_ID,
+      EXPERIMENT_001_OPT_C_ID,
+    ];
+    return orderedIds.map(
+      (id) => updated.find((s) => s.id === id) ?? (suiteById.get(id) as StrategyVersion)
+    );
+  },
+
   deepFetchHistoricalBars: async (
     symbol = 'XAU/USD',
     timeframes: TimeframeCode[] = ['H4', 'H1', 'M15'],
-    outputsize = 500
+    outputsize = 5000,
+    options?: {
+      maxPages?: number;
+      startDateUtc?: string | null;
+    }
   ) => {
     if (get().deepFetch.isFetching) return;
     const uniqueTfs = Array.from(new Set(timeframes));
-    const clampedSize = Math.max(100, Math.min(500, Math.floor(outputsize)));
+    const requestedSize = Math.max(100, Math.min(15_000, Math.floor(outputsize)));
 
     set({
       deepFetch: {
         isFetching: true,
-        currentStepLabel: `Preparing ${symbol} deep fetch (${clampedSize} bars)...`,
+        currentStepLabel: `Preparing ${symbol} paginated history load (up to ${requestedSize.toLocaleString()} bars)...`,
         completedCount: 0,
         totalCount: uniqueTfs.length,
         lastError: null,
         lastCompletedUtc: get().deepFetch.lastCompletedUtc,
+        paginationSummary: null,
       },
     });
 
     const errors: string[] = [];
+    const summaryParts: string[] = [];
     let successCount = 0;
 
     for (let i = 0; i < uniqueTfs.length; i++) {
       const tf = uniqueTfs[i];
       const interval = TIMEFRAME_SPECS[tf]?.apiInterval ?? '15min';
+      const isHigherTf = tf === 'H4' || tf === 'H1' || tf === 'D1';
+      // H1 (5000 bars ~7m) and H4 (5000 bars ~2.7y) already span longer than 3 pages of M15 (5.1m)
+      const tfTargetBars =
+        options?.maxPages !== undefined
+          ? requestedSize
+          : isHigherTf
+            ? Math.min(requestedSize, 5000)
+            : requestedSize;
+      const tfMaxPages =
+        options?.maxPages !== undefined
+          ? Math.max(1, Math.min(3, Math.floor(options.maxPages)))
+          : isHigherTf
+            ? 1
+            : Math.min(3, Math.max(1, Math.ceil(tfTargetBars / 5000)));
+
       set((s) => ({
         deepFetch: {
           ...s.deepFetch,
-          currentStepLabel: `Fetching ${symbol} ${tf} (${i + 1}/${uniqueTfs.length}) · up to ${clampedSize} bars`,
+          currentStepLabel: `Loading ${symbol} ${tf} (${i + 1}/${uniqueTfs.length}) · target ${tfTargetBars.toLocaleString()} bars (${tfMaxPages} page${tfMaxPages > 1 ? 's' : ''})`,
         },
       }));
 
       try {
+        const startParam = options?.startDateUtc
+          ? `&startDate=${encodeURIComponent(options.startDateUtc)}`
+          : '';
         const res = await fetch(
-          `/api/market-data?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&outputsize=${clampedSize}`
+          `/api/market-data/history?symbol=${encodeURIComponent(symbol)}&interval=${encodeURIComponent(interval)}&targetBars=${tfTargetBars}&maxPages=${tfMaxPages}${startParam}`
         );
         const data = (await res.json()) as {
           status?: string;
@@ -361,6 +493,22 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
           fetchedAtUtc?: string;
           fetchedAtEpochMillis?: number;
           fromCache?: boolean;
+          pagination?: {
+            pagesFetched?: number;
+            paginationStatus?: string;
+            paginationNote?: string;
+          };
+          coverage?: {
+            earliestVerifiedUtc?: string | null;
+            latestVerifiedUtc?: string | null;
+            totalCandles?: number;
+            completeCandleCount?: number;
+            incompleteCandleCount?: number;
+            coverageHours?: number;
+            coverageDays?: number;
+            missingCandlesCount?: number;
+            missingGapSamples?: string[];
+          };
           meta?: {
             currencyBase?: string;
             currencyQuote?: string;
@@ -393,7 +541,10 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
             instrumentType: data.meta?.instrumentType ?? 'Precious Metal',
             dataGranularity: data.meta?.dataGranularity ?? 'INTRADAY_OHLC',
             planTier: data.meta?.planTier ?? null,
-            missingWeekdaysCount: data.meta?.missingCandlesCount ?? 0,
+            missingWeekdaysCount:
+              data.coverage?.missingCandlesCount ?? data.meta?.missingCandlesCount ?? 0,
+            missingGapSamples: data.coverage?.missingGapSamples,
+            pagesFetched: data.pagination?.pagesFetched ?? 1,
             incompleteCandlePresent: Boolean(data.meta?.incompleteCandlePresent),
             hasReliableVolume: Boolean(data.meta?.hasReliableVolume),
             fromCache: Boolean(data.fromCache),
@@ -401,17 +552,20 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
 
           useArgonStore.setState((argon) => {
             const nextCache = { ...argon.seriesCache, [cacheKey]: nextEntry };
-            try {
-              localStorage.setItem('sappler_metalflow_series_v1', JSON.stringify(nextCache));
-            } catch {
-              // ignore storage quota warning
-            }
+            savePersistedSeriesCache(nextCache);
             return { seriesCache: nextCache };
           });
           successCount += 1;
+          const covDays = data.coverage?.coverageDays ?? 0;
+          summaryParts.push(
+            `${tf}: ${validCandles.length.toLocaleString()} bars (${covDays.toFixed(1)}d, ${data.pagination?.pagesFetched ?? 1}p${data.fromCache ? ' cached' : ''})`
+          );
+          if (data.pagination?.paginationStatus === 'PARTIAL' && data.pagination.paginationNote) {
+            errors.push(`${tf}: ${data.pagination.paginationNote}`);
+          }
         } else {
           errors.push(
-            `${tf}: ${data.errorMessage ?? `No verified candles returned (status: ${data.status ?? 'UNKNOWN'}).`}`
+            `${tf}: ${data.errorMessage ?? data.pagination?.paginationNote ?? `No verified candles returned (status: ${data.status ?? 'UNKNOWN'}).`}`
           );
         }
       } catch (err) {
@@ -427,6 +581,7 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
     }
 
     const doneUtc = new Date().toISOString().slice(11, 19);
+    const summaryText = summaryParts.length > 0 ? summaryParts.join(' · ') : null;
     set({
       deepFetch: {
         isFetching: false,
@@ -435,18 +590,19 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
         totalCount: uniqueTfs.length,
         lastError: errors.length > 0 ? errors.join(' | ') : null,
         lastCompletedUtc: doneUtc,
+        paginationSummary: summaryText,
       },
     });
 
     if (successCount > 0) {
       useArgonStore.getState().pushToast({
-        title: 'Strategy Lab Data Synced',
-        message: `Loaded verified Twelve Data history for ${successCount}/${uniqueTfs.length} timeframe(s) (${uniqueTfs.join(', ')}).`,
+        title: 'Extended Historical Data Loaded',
+        message: summaryText ?? `Loaded verified Twelve Data history for ${successCount}/${uniqueTfs.length} timeframe(s).`,
         variant: errors.length > 0 ? 'warning' : 'success',
       });
     } else if (errors.length > 0) {
       useArgonStore.getState().pushToast({
-        title: 'Deep Fetch Notice',
+        title: 'Extended Fetch Notice',
         message: errors[0],
         variant: 'warning',
       });
@@ -471,6 +627,9 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
     });
 
     const snapshot = buildArchivedBacktestSnapshot(result);
+    const nowUtc = new Date().toISOString();
+    const isBaseline =
+      strategy.id === EXPERIMENT_001_STRATEGY_ID || strategy.optimizationRole === 'BASELINE';
 
     set((s) => ({
       lastBacktestResult: result,
@@ -481,11 +640,48 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
         0,
         MAX_ARCHIVED_BACKTEST_SNAPSHOTS
       ),
-      strategies: s.strategies.map((st) =>
-        st.id === strategy.id && (!st.status || st.status === 'DRAFT')
-          ? { ...st, status: 'BACKTESTED' }
-          : st
-      ),
+      strategies: s.strategies.map((st) => {
+        if (st.id !== strategy.id) return st;
+        const currentPromo = resolveEffectivePromotionStatus(st, s.paperState.enabledStrategyIds);
+        const evalAudit = result.validationAudit;
+        // Preserve V0 Paper Desk control untouched and preserve manual Rejects; update failing/unvalidated candidates cleanly
+        const nextPromo: StrategyPromotionStatus = isBaseline
+          ? currentPromo
+          : currentPromo === 'REJECTED'
+            ? 'REJECTED'
+            : evalAudit &&
+                (result.metrics.totalClosedTrades >= 10 &&
+                  ((result.metrics.expectancyR ?? 0) <= 0 ||
+                    (result.metrics.profitFactor ?? 0) < 1.0 ||
+                    evalAudit.hardDisqualified))
+              ? 'FAILED'
+              : currentPromo === 'PAPER_TRADING' || currentPromo === 'LIVE_ELIGIBLE'
+                ? currentPromo
+                : 'RESEARCH';
+
+        return {
+          ...st,
+          status: !st.status || st.status === 'DRAFT' ? 'BACKTESTED' : st.status,
+          promotionStatus: nextPromo,
+          promotionAudit: {
+            status: nextPromo,
+            updatedAtUtc: nowUtc,
+            updatedBy: 'VALIDATION_GATE',
+            gatePassed: false,
+            blockedReasons:
+              evalAudit?.blockingReasons ?? ['Standalone backtest — run Compare & WF for IS/OOS & Walk-Forward validation.'],
+            decisionNote:
+              nextPromo === 'FAILED'
+                ? 'Backtest failed profitability / risk criteria; blocked from Paper Desk promotion.'
+                : isBaseline
+                  ? 'Active V0 Baseline control; preserved untouched in Paper Desk.'
+                  : 'Backtested in Research; run Compare & WF for full 5-stage validation before manual approval.',
+            approvedForPaperAtUtc: st.promotionAudit?.approvedForPaperAtUtc ?? null,
+            approvedForLiveAtUtc: st.promotionAudit?.approvedForLiveAtUtc ?? null,
+            evaluatedRunId: result.runId,
+          },
+        };
+      }),
     }));
     persistSnapshot(get, set);
     return result;
@@ -511,35 +707,487 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
     inSamplePct = 70,
     walkForwardFoldCount = 3,
     costProfileOverride,
+    dateRangeOverride,
+    baselineStrategyId,
   }) => {
-    const selected = get().strategies.filter((s) => strategyIds.includes(s.id));
+    const allById = new Map(get().strategies.map((s) => [s.id, s]));
+    const selected = strategyIds
+      .map((id) => allById.get(id))
+      .filter((s): s is StrategyVersion => Boolean(s));
     if (selected.length === 0) return null;
     const seriesCache = useArgonStore.getState().seriesCache ?? {};
     const costProfile = costProfileOverride ?? get().defaultCostProfile;
+    const dateRange = dateRangeOverride ?? get().backtestDateRange;
 
     const report = runStrategyComparisonAndWalkForward({
       strategies: selected,
       seriesCache,
       costProfile,
+      dateRange,
+      baselineStrategyId:
+        baselineStrategyId ??
+        selected.find((s) => s.id === EXPERIMENT_001_STRATEGY_ID)?.id ??
+        selected[0]?.id,
       inSamplePct,
       walkForwardFoldCount,
     });
-    set({ lastComparisonReport: report });
+
+    const rowById = new Map<string, StrategyComparisonRow>(
+      report.rows.map((r) => [r.strategy.id, r])
+    );
+    const nowUtc = new Date().toISOString();
+
+    set((s) => ({
+      lastComparisonReport: report,
+      // Sync gate state ONLY via validation results — NEVER auto-promote candidates or alter V0 Paper Desk active list!
+      strategies: s.strategies.map((st) => {
+        const row = rowById.get(st.id);
+        if (!row) return st;
+        const isBaseline =
+          st.id === report.baselineStrategyId ||
+          st.id === EXPERIMENT_001_STRATEGY_ID ||
+          st.optimizationRole === 'BASELINE';
+        const currentPromo = resolveEffectivePromotionStatus(st, s.paperState.enabledStrategyIds);
+
+        if (isBaseline) {
+          return {
+            ...st,
+            promotionStatus: currentPromo,
+            promotionAudit: {
+              status: currentPromo,
+              updatedAtUtc: nowUtc,
+              updatedBy: 'VALIDATION_GATE',
+              gatePassed: row.validationAudit.passedValidation,
+              blockedReasons: row.validationAudit.blockingReasons,
+              decisionNote:
+                'V0 Baseline preserved unmodified in Paper Desk. Validation summary reflects latest historical audit.',
+              approvedForPaperAtUtc: st.promotionAudit?.approvedForPaperAtUtc ?? st.createdAtUtc,
+              approvedForLiveAtUtc: st.promotionAudit?.approvedForLiveAtUtc ?? null,
+              evaluatedRunId: report.generatedAtUtc,
+            },
+          };
+        }
+
+        if (currentPromo === 'REJECTED') {
+          return st;
+        }
+
+        const gateStatus: StrategyPromotionStatus =
+          currentPromo === 'PAPER_TRADING' || currentPromo === 'LIVE_ELIGIBLE'
+            ? row.validationAudit.passedValidation
+              ? currentPromo
+              : row.validationAudit.recommendedGateStatus
+            : row.validationAudit.recommendedGateStatus;
+
+        return {
+          ...st,
+          status: st.status === 'DRAFT' ? 'BACKTESTED' : st.status,
+          promotionStatus: gateStatus,
+          promotionAudit: {
+            status: gateStatus,
+            updatedAtUtc: nowUtc,
+            updatedBy: 'VALIDATION_GATE',
+            gatePassed: row.validationAudit.passedValidation,
+            blockedReasons: row.validationAudit.blockingReasons,
+            decisionNote: row.validationAudit.passedValidation
+              ? 'Passed all 5 validation stages; Awaiting Manual Approval before Paper Trading.'
+              : `Blocked by Promotion Gate (${row.validationAudit.blockingReasons.slice(0, 2).join('; ') || 'unvalidated'}).`,
+            approvedForPaperAtUtc: st.promotionAudit?.approvedForPaperAtUtc ?? null,
+            approvedForLiveAtUtc: st.promotionAudit?.approvedForLiveAtUtc ?? null,
+            evaluatedRunId: report.generatedAtUtc,
+          },
+        };
+      }),
+    }));
+    persistSnapshot(get, set);
     return report;
   },
 
+  runFourVersionOptimizationStudy: (params) => {
+    const suite = get().ensureControlledOptimizationSuite();
+    return get().runComparisonForStrategies({
+      strategyIds: suite.map((s) => s.id),
+      baselineStrategyId: EXPERIMENT_001_STRATEGY_ID,
+      inSamplePct: params?.inSamplePct ?? 70,
+      walkForwardFoldCount: params?.walkForwardFoldCount ?? 3,
+      dateRangeOverride: params?.dateRangeOverride ?? get().backtestDateRange,
+    });
+  },
+
+  ensureOptDVariant: () => {
+    const pair = createV0VsOptDPair();
+    const pairById = new Map(pair.map((v) => [v.id, v]));
+    const existingIds = new Set(get().strategies.map((s) => s.id));
+    const missing = pair.filter((v) => !existingIds.has(v.id));
+
+    if (missing.length > 0) {
+      set((s) => ({
+        strategies: [...s.strategies, ...missing],
+      }));
+      persistSnapshot(get, set);
+    }
+
+    const updated = get().strategies;
+    return [EXPERIMENT_001_STRATEGY_ID, EXPERIMENT_001_OPT_D_ID].map(
+      (id) => updated.find((s) => s.id === id) ?? (pairById.get(id) as StrategyVersion)
+    );
+  },
+
+  runOptDComparisonStudy: (params) => {
+    const pair = get().ensureOptDVariant();
+    return get().runComparisonForStrategies({
+      strategyIds: pair.map((s) => s.id),
+      baselineStrategyId: EXPERIMENT_001_STRATEGY_ID,
+      inSamplePct: params?.inSamplePct ?? 70,
+      walkForwardFoldCount: params?.walkForwardFoldCount ?? 3,
+      dateRangeOverride: params?.dateRangeOverride ?? get().backtestDateRange,
+    });
+  },
+
+  runControlledOptimizer: (params) => {
+    get().ensureControlledOptimizationSuite();
+    get().ensureOptDVariant();
+    const allStrategies = get().strategies;
+    const baseStrategy =
+      allStrategies.find((s) => s.id === (params?.baseStrategyId ?? EXPERIMENT_001_STRATEGY_ID)) ??
+      allStrategies.find((s) => s.optimizationRole === 'BASELINE') ??
+      allStrategies[0];
+    if (!baseStrategy) return null;
+
+    const existingVariants = allStrategies.filter((s) => s.id !== baseStrategy.id);
+    const seriesCache = useArgonStore.getState().seriesCache ?? {};
+    const costProfile = get().defaultCostProfile;
+    const dateRange = params?.dateRangeOverride ?? get().backtestDateRange;
+
+    const optReport = runControlledMultiFactorOptimizer({
+      baseStrategy,
+      existingVariants,
+      seriesCache,
+      costProfile,
+      dateRange,
+      inSamplePct: params?.inSamplePct ?? 70,
+      walkForwardFoldCount: params?.walkForwardFoldCount ?? 3,
+    });
+
+    const rowById = new Map<string, StrategyComparisonRow>(
+      [optReport.baselineRow, ...optReport.candidates.map((c) => c.comparisonRow)].map((r) => [
+        r.strategy.id,
+        r,
+      ])
+    );
+    const nowUtc = new Date().toISOString();
+
+    set((s) => ({
+      lastOptimizationReport: optReport,
+      strategies: s.strategies.map((st) => {
+        const row = rowById.get(st.id);
+        if (!row) return st;
+        const isBaseline = st.id === baseStrategy.id || st.optimizationRole === 'BASELINE';
+        const currentPromo = resolveEffectivePromotionStatus(st, s.paperState.enabledStrategyIds);
+        if (isBaseline || currentPromo === 'REJECTED') return st;
+
+        const nextStatus = row.validationAudit.recommendedGateStatus;
+        return {
+          ...st,
+          promotionStatus: nextStatus,
+          promotionAudit: {
+            status: nextStatus,
+            updatedAtUtc: nowUtc,
+            updatedBy: 'VALIDATION_GATE',
+            gatePassed: row.validationAudit.passedValidation,
+            blockedReasons: row.validationAudit.blockingReasons,
+            decisionNote: row.validationAudit.passedValidation
+              ? 'Cleared Multi-Factor Optimizer + 5-Stage Validation; Awaiting Approval.'
+              : `Failed Multi-Factor Optimizer gate (${row.validationAudit.blockingReasons.slice(0, 2).join('; ')}).`,
+            approvedForPaperAtUtc: st.promotionAudit?.approvedForPaperAtUtc ?? null,
+            approvedForLiveAtUtc: st.promotionAudit?.approvedForLiveAtUtc ?? null,
+            evaluatedRunId: optReport.generatedAtUtc,
+          },
+        };
+      }),
+    }));
+    persistSnapshot(get, set);
+    return optReport;
+  },
+
+  saveOptimizerCandidateAsResearch: (candidate) => {
+    const nowUtc = new Date().toISOString();
+    const row = candidate.comparisonRow;
+    const savedStatus: StrategyPromotionStatus = row.validationAudit.passedValidation
+      ? 'AWAITING_APPROVAL'
+      : row.validationAudit.recommendedGateStatus;
+    const saved = get().saveNewStrategyVersion({
+      baseStrategyId: EXPERIMENT_001_STRATEGY_ID,
+      name: candidate.label,
+      hypothesis: row.strategy.hypothesis,
+      changelog: `Optimizer Candidate (${candidate.parameterDeltaSummary})`,
+      instrument: row.strategy.instrument,
+      primaryTimeframe: row.strategy.primaryTimeframe,
+      supportingTimeframes: [...row.strategy.supportingTimeframes],
+      rules: row.strategy.rules,
+      asNewFamily: false,
+    });
+    const finalVersion: StrategyVersion = {
+      ...saved,
+      promotionStatus: savedStatus,
+      promotionAudit: {
+        status: savedStatus,
+        updatedAtUtc: nowUtc,
+        updatedBy: 'VALIDATION_GATE',
+        gatePassed: row.validationAudit.passedValidation,
+        blockedReasons: row.validationAudit.blockingReasons,
+        decisionNote: row.validationAudit.passedValidation
+          ? 'Saved from Optimizer after clearing 5-stage validation; requires manual approval before Paper Trading.'
+          : 'Saved as unpromoted Research / Failed candidate; blocked from Paper Trading.',
+        approvedForPaperAtUtc: null,
+        approvedForLiveAtUtc: null,
+        evaluatedRunId: nowUtc,
+      },
+    };
+    set((s) => ({
+      strategies: s.strategies.map((st) => (st.id === saved.id ? finalVersion : st)),
+    }));
+    persistSnapshot(get, set);
+    return finalVersion;
+  },
+
+  approveStrategyForPaperTrading: (strategyId, note) => {
+    const s = get();
+    const strategy = s.strategies.find((st) => st.id === strategyId);
+    if (!strategy) return { ok: false, error: 'Strategy version not found.' };
+
+    const latestRow =
+      s.lastComparisonReport?.rows.find((r) => r.strategy.id === strategyId) ??
+      s.lastOptimizationReport?.candidates.find((c) => c.comparisonRow.strategy.id === strategyId)
+        ?.comparisonRow ??
+      (s.lastOptimizationReport?.baselineRow.strategy.id === strategyId
+        ? s.lastOptimizationReport.baselineRow
+        : null);
+    const latestBt =
+      s.lastBacktestResult?.strategy.id === strategyId ? s.lastBacktestResult : null;
+
+    const evalRes = evaluatePromotionTransition({
+      strategy,
+      targetStatus: 'PAPER_TRADING',
+      latestComparisonRow: latestRow,
+      latestBacktest: latestBt,
+      note,
+    });
+
+    set((prev) => ({
+      strategies: prev.strategies.map((st) =>
+        st.id === strategyId
+          ? {
+              ...st,
+              promotionStatus: evalRes.nextStatus,
+              promotionAudit: evalRes.audit,
+              status: evalRes.allowed ? 'PAPER_TESTING' : st.status,
+              updatedAtUtc: evalRes.audit.updatedAtUtc,
+            }
+          : st
+      ),
+      paperState:
+        evalRes.allowed && !prev.paperState.enabledStrategyIds.includes(strategyId)
+          ? {
+              ...prev.paperState,
+              enabledStrategyIds: [...prev.paperState.enabledStrategyIds, strategyId],
+            }
+          : prev.paperState,
+    }));
+    persistSnapshot(get, set);
+
+    if (!evalRes.allowed) {
+      useArgonStore.getState().pushToast({
+        title: 'Promotion Gate Blocked',
+        message: evalRes.errorReason ?? 'Strategy did not pass validation requirements.',
+        variant: 'error',
+      });
+      return { ok: false, status: evalRes.nextStatus, error: evalRes.errorReason ?? 'Blocked by validation gate.' };
+    }
+
+    useArgonStore.getState().pushToast({
+      title: 'Approved for Paper Trading',
+      message: `${strategy.name} (${strategy.version}) approved for Paper Desk alongside V0 Baseline.`,
+      variant: 'success',
+    });
+    return { ok: true, status: evalRes.nextStatus };
+  },
+
+  rejectCandidateStrategy: (strategyId, reason) => {
+    const s = get();
+    const strategy = s.strategies.find((st) => st.id === strategyId);
+    if (!strategy) return { ok: false, error: 'Strategy version not found.' };
+
+    const evalRes = evaluatePromotionTransition({
+      strategy,
+      targetStatus: 'REJECTED',
+      note: reason,
+    });
+    if (!evalRes.allowed) {
+      useArgonStore.getState().pushToast({
+        title: 'Action Blocked',
+        message: evalRes.errorReason ?? 'Cannot reject Baseline strategy.',
+        variant: 'warning',
+      });
+      return { ok: false, error: evalRes.errorReason ?? undefined };
+    }
+
+    set((prev) => ({
+      strategies: prev.strategies.map((st) =>
+        st.id === strategyId
+          ? {
+              ...st,
+              promotionStatus: 'REJECTED',
+              promotionAudit: evalRes.audit,
+              updatedAtUtc: evalRes.audit.updatedAtUtc,
+            }
+          : st
+      ),
+      paperState: {
+        ...prev.paperState,
+        enabledStrategyIds: prev.paperState.enabledStrategyIds.filter((id) => id !== strategyId),
+      },
+    }));
+    persistSnapshot(get, set);
+    return { ok: true };
+  },
+
+  markStrategyLiveEligible: (strategyId, note) => {
+    const s = get();
+    const strategy = s.strategies.find((st) => st.id === strategyId);
+    if (!strategy) return { ok: false, error: 'Strategy version not found.' };
+
+    const latestRow =
+      s.lastComparisonReport?.rows.find((r) => r.strategy.id === strategyId) ??
+      s.lastOptimizationReport?.candidates.find((c) => c.comparisonRow.strategy.id === strategyId)
+        ?.comparisonRow ??
+      (s.lastOptimizationReport?.baselineRow.strategy.id === strategyId
+        ? s.lastOptimizationReport.baselineRow
+        : null);
+
+    const closedForStrat = s.paperState.closedTrades.filter((t) => t.strategyId === strategyId);
+    const paperNetR = closedForStrat.reduce((acc, t) => acc + (t.netR ?? 0), 0);
+    const paperWinsR = closedForStrat
+      .filter((t) => (t.netR ?? 0) > 0)
+      .reduce((acc, t) => acc + (t.netR ?? 0), 0);
+    const paperLossAbsR = closedForStrat
+      .filter((t) => (t.netR ?? 0) < 0)
+      .reduce((acc, t) => acc + Math.abs(t.netR ?? 0), 0);
+    const paperExp = closedForStrat.length > 0 ? paperNetR / closedForStrat.length : null;
+    const paperPf =
+      closedForStrat.length === 0
+        ? null
+        : paperLossAbsR > 0
+          ? paperWinsR / paperLossAbsR
+          : paperWinsR > 0
+            ? 99.99
+            : 0;
+
+    const evalRes = evaluatePromotionTransition({
+      strategy,
+      targetStatus: 'LIVE_ELIGIBLE',
+      latestComparisonRow: latestRow,
+      latestBacktest:
+        s.lastBacktestResult?.strategy.id === strategyId ? s.lastBacktestResult : null,
+      paperClosedCountForStrategy: closedForStrat.length,
+      paperExpectancyR: paperExp,
+      paperProfitFactor: paperPf,
+      note,
+    });
+
+    if (!evalRes.allowed) {
+      useArgonStore.getState().pushToast({
+        title: 'Live Eligibility Blocked',
+        message: evalRes.errorReason ?? 'Failed validation or insufficient positive Paper Trading evidence.',
+        variant: 'error',
+      });
+      return { ok: false, status: evalRes.nextStatus, error: evalRes.errorReason ?? undefined };
+    }
+
+    set((prev) => ({
+      strategies: prev.strategies.map((st) =>
+        st.id === strategyId
+          ? {
+              ...st,
+              promotionStatus: 'LIVE_ELIGIBLE',
+              promotionAudit: evalRes.audit,
+              updatedAtUtc: evalRes.audit.updatedAtUtc,
+            }
+          : st
+      ),
+    }));
+    persistSnapshot(get, set);
+    useArgonStore.getState().pushToast({
+      title: 'Marked Live Eligible (Advisory)',
+      message: `${strategy.name} passed all checks. Live execution remains intentionally disabled.`,
+      variant: 'success',
+    });
+    return { ok: true, status: 'LIVE_ELIGIBLE' };
+  },
+
+  returnStrategyToResearch: (strategyId) => {
+    const s = get();
+    const strategy = s.strategies.find((st) => st.id === strategyId);
+    if (!strategy) return;
+    if (strategy.id === EXPERIMENT_001_STRATEGY_ID || strategy.optimizationRole === 'BASELINE') {
+      return;
+    }
+    const evalRes = evaluatePromotionTransition({
+      strategy,
+      targetStatus: 'RESEARCH',
+    });
+    set((prev) => ({
+      strategies: prev.strategies.map((st) =>
+        st.id === strategyId
+          ? {
+              ...st,
+              status: 'DRAFT',
+              promotionStatus: 'RESEARCH',
+              promotionAudit: evalRes.audit,
+              updatedAtUtc: evalRes.audit.updatedAtUtc,
+            }
+          : st
+      ),
+      paperState: {
+        ...prev.paperState,
+        enabledStrategyIds: prev.paperState.enabledStrategyIds.filter((id) => id !== strategyId),
+      },
+    }));
+    persistSnapshot(get, set);
+  },
+
   togglePaperStrategyEnabled: (strategyId) => {
-    set((s) => {
-      const exists = s.paperState.enabledStrategyIds.includes(strategyId);
+    const s = get();
+    const target = s.strategies.find((st) => st.id === strategyId);
+    if (!target) return;
+
+    const exists = s.paperState.enabledStrategyIds.includes(strategyId);
+    const isBaseline =
+      target.id === EXPERIMENT_001_STRATEGY_ID || target.optimizationRole === 'BASELINE';
+
+    // Enabling a non-baseline candidate MUST pass the promotion gate first (never bypass validation!)
+    if (!exists && !isBaseline) {
+      const promo = resolveEffectivePromotionStatus(target, s.paperState.enabledStrategyIds);
+      if (promo !== 'PAPER_TRADING' && promo !== 'LIVE_ELIGIBLE') {
+        const res = get().approveStrategyForPaperTrading(
+          strategyId,
+          'Paper Desk enablement request checked through Promotion Gate.'
+        );
+        if (!res.ok) return;
+        return;
+      }
+    }
+
+    set((prev) => {
       const nextIds = exists
-        ? s.paperState.enabledStrategyIds.filter((id) => id !== strategyId)
-        : [...s.paperState.enabledStrategyIds, strategyId];
+        ? prev.paperState.enabledStrategyIds.filter((id) => id !== strategyId)
+        : [...prev.paperState.enabledStrategyIds, strategyId];
       return {
         paperState: {
-          ...s.paperState,
+          ...prev.paperState,
           enabledStrategyIds: nextIds,
         },
-        strategies: s.strategies.map((st) =>
+        strategies: prev.strategies.map((st) =>
           st.id === strategyId
             ? {
                 ...st,
@@ -759,9 +1407,13 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
     if (!parsed.ok || !parsed.data) {
       return { ok: false, error: parsed.error };
     }
+    const normalizedStrategies = parsed.data.strategies.map((st) => ({
+      ...st,
+      promotionStatus: resolveEffectivePromotionStatus(st, parsed.data!.paperState.enabledStrategyIds),
+    }));
     set({
-      strategies: parsed.data.strategies,
-      selectedStrategyId: parsed.data.strategies[0]?.id ?? 'strat_exp_001_v1_0',
+      strategies: normalizedStrategies,
+      selectedStrategyId: normalizedStrategies[0]?.id ?? 'strat_exp_001_v1_0',
       paperState: parsed.data.paperState,
       journalEntries: parsed.data.journalEntries,
       defaultCostProfile: parsed.data.defaultCostProfile,
@@ -769,6 +1421,7 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
       lastBacktestResult: null,
       lastRuleEffectivenessReport: null,
       lastComparisonReport: null,
+      lastOptimizationReport: null,
     });
     persistSnapshot(get, set);
     useArgonStore.getState().pushToast({

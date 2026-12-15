@@ -1272,6 +1272,259 @@ export interface AnalysisContextMeta {
   readonly ohlcFingerprint?: string;
 }
 
+// ============================================================================
+// PART 6: TRADING SCENARIOS ENGINE (SELL, BUY, WAIT, BREAKOUT & RETEST, RISK)
+// ============================================================================
+
+export type ScenarioLifecycleStatus =
+  | 'WAITING'
+  | 'DEVELOPING'
+  | 'CONFIRMED'
+  | 'INVALIDATED';
+
+export type BreakoutRetestClassification =
+  | 'CONFIRMED_BREAKOUT'
+  | 'POTENTIAL_BREAKOUT'
+  | 'FALSE_BREAKOUT'
+  | 'LIQUIDITY_SWEEP'
+  | 'FAILED_RETEST'
+  | 'SUCCESSFUL_RETEST'
+  | 'NO_ACTIVE_BREAK';
+
+export interface BreakoutRetestAnalysis {
+  readonly classification: BreakoutRetestClassification;
+  readonly statusLabel: string;
+  readonly direction: 'BULLISH' | 'BEARISH' | 'NEUTRAL';
+  readonly levelPrice: number | null;
+  readonly levelLabel: string | null;
+  readonly candleCloseBeyond: boolean;
+  readonly displacementConfirmed: boolean;
+  readonly structureAligned: boolean;
+  readonly retestOccurred: boolean;
+  readonly retestHeld: boolean | null;
+  readonly followThroughConfirmed: boolean;
+  readonly sourceTimeframe: TimeframeCode;
+  readonly triggerTimestampUtc: string | null;
+  readonly explanation: string;
+}
+
+export interface ScenarioEvaluationCriterion {
+  readonly id: string;
+  readonly question: string;
+  readonly met: boolean;
+  readonly status: 'MET' | 'PENDING' | 'FAILED' | 'UNAVAILABLE';
+  readonly evidence: string;
+}
+
+export interface ScenarioAmdLiquidityDetail {
+  readonly accumulationZone: string;
+  readonly liquiditySwept: boolean;
+  readonly targetedLiquidityPool: string;
+  readonly displacementDetected: boolean;
+  readonly displacementDetail: string;
+  readonly distributionConfirmed: boolean;
+  readonly hypothesisNote: string;
+}
+
+export interface ScenarioPositionCalculation {
+  readonly isCalculable: boolean;
+  readonly isSafeToTrade: boolean;
+  readonly safetyStatusLabel: 'VERIFIED_SAFE' | 'UNVERIFIED_SPEC' | 'OVER_RISK' | 'BLOCKED';
+  readonly brokerLabel: string;
+  readonly isBrokerVerified: boolean;
+  readonly accountCurrency: string;
+  readonly accountBalance: number;
+  readonly riskPercent: number;
+  readonly maxDailyDrawdownPercent: number;
+  readonly stopLossDistancePrice: number;
+  readonly stopLossDistancePips: number;
+  readonly monetaryRisk: number;
+  readonly actualRiskAtRoundedLot: number;
+  readonly actualRiskPercent: number;
+  readonly positionSizeLots: number;
+  readonly potentialProfitTp1: number;
+  readonly potentialProfitTp2: number | null;
+  readonly potentialProfitTp3: number | null;
+  readonly riskRewardTp1: number;
+  readonly riskRewardTp2: number | null;
+  readonly riskRewardTp3: number | null;
+  readonly exceedsRiskLimit: boolean;
+  readonly existingOpenPositionsCount: number;
+  readonly combinedRiskPercent: number;
+  readonly warning: string | null;
+}
+
+export interface Part6DirectionalScenario {
+  readonly id: 'SELL' | 'BUY';
+  readonly title: 'SCENARIO A — SELL OPPORTUNITY' | 'SCENARIO B — BUY OPPORTUNITY';
+  readonly direction: 'SELL' | 'BUY';
+  readonly status: ScenarioLifecycleStatus;
+  readonly confidence: 'HIGH' | 'MODERATE' | 'LOW' | 'BLOCKED';
+  readonly directionalBias: 'BEARISH' | 'BULLISH';
+  readonly isCountertrend: boolean;
+  readonly countertrendLabel: string | null;
+  readonly matchedTriggerTypes: ReadonlyArray<string>;
+  readonly explanation: string;
+  readonly relevantZoneLabel: string;
+  readonly relevantZoneRange: { readonly low: number; readonly high: number } | null;
+  readonly targetedLiquidityLevel: string;
+  readonly criteriaChecks: ReadonlyArray<ScenarioEvaluationCriterion>;
+  readonly criteriaMetCount: number;
+  readonly confirmationRequired: string;
+  readonly entryZone: {
+    readonly min: number;
+    readonly max: number;
+    readonly reference: number;
+  };
+  readonly stopLoss: {
+    readonly price: number;
+    readonly reasoning: string;
+    readonly distancePrice: number;
+    readonly excessiveDistance: boolean;
+  };
+  readonly takeProfits: {
+    readonly tp1: number;
+    readonly tp2: number;
+    readonly tp3: number | null;
+    readonly rr1: number;
+    readonly rr2: number;
+    readonly rr3: number | null;
+    readonly spotRr1: number | null;
+  };
+  readonly invalidation: {
+    readonly level: number;
+    readonly condition: string;
+    readonly breached: boolean;
+  };
+  readonly breakoutRetest: BreakoutRetestAnalysis;
+  readonly amdLiquidity: ScenarioAmdLiquidityDetail;
+  readonly positionCalculation: ScenarioPositionCalculation;
+  readonly score: number;
+  readonly timeframeAlignment: {
+    readonly d1: string;
+    readonly h4: string;
+    readonly h1: string;
+    readonly m15: string;
+  };
+  readonly blockingReasons: ReadonlyArray<string>;
+  readonly sourceScenario: DirectionalSetupScenario;
+}
+
+export type Part6WaitConditionCode =
+  | 'CONSOLIDATING_BETWEEN_SR'
+  | 'CONFLICTING_STRUCTURE'
+  | 'MISSING_LIQUIDITY'
+  | 'UNCONFIRMED_BREAKOUT'
+  | 'INCOMPLETE_RETEST'
+  | 'EXCESSIVE_SL_DISTANCE'
+  | 'INSUFFICIENT_RR'
+  | 'HIGH_IMPACT_NEWS'
+  | 'INSUFFICIENT_OR_STALE_DATA';
+
+export interface Part6WaitConditionItem {
+  readonly code: Part6WaitConditionCode;
+  readonly label: string;
+  readonly active: boolean;
+  readonly detail: string;
+}
+
+export interface Part6WaitScenario {
+  readonly status: ScenarioLifecycleStatus;
+  readonly isActiveWait: boolean;
+  readonly whyNoTrade: string;
+  readonly levelToBreakOrDefend: string;
+  readonly missingConfirmation: ReadonlyArray<string>;
+  readonly buyActivationTrigger: string;
+  readonly sellActivationTrigger: string;
+  readonly waitConditions: ReadonlyArray<Part6WaitConditionItem>;
+}
+
+export interface Part6ScenarioComparisonRow {
+  readonly criteria:
+    | 'D1 alignment'
+    | 'H4 structure'
+    | 'H1 confirmation'
+    | 'M15 confirmation'
+    | 'Entry zone'
+    | 'Stop loss'
+    | 'Targets'
+    | 'Risk-to-reward'
+    | 'Setup status';
+  readonly buyValue: string;
+  readonly sellValue: string;
+  readonly edge: 'BUY' | 'SELL' | 'TIE';
+}
+
+export interface Part6EconomicNewsFilter {
+  readonly exposureStatus: 'BLOCKED_HIGH_RISK' | 'CAUTION' | 'UNVERIFIED_CALENDAR' | 'CLEAR';
+  readonly exposureLabel: string;
+  readonly calendarStatus: NewsCalendarStatus;
+  readonly upcomingEvents: ReadonlyArray<{
+    readonly id: string;
+    readonly title: string;
+    readonly timeCat: string;
+    readonly currency: string;
+    readonly impact: 'HIGH' | 'MEDIUM' | 'LOW';
+    readonly category: string;
+    readonly goldEffect: string;
+    readonly imminent: boolean;
+  }>;
+  readonly warningMessage: string;
+  readonly confirmationUnreliableReason: string | null;
+}
+
+export interface Part6FinalConclusion {
+  readonly overallMarketDirection: 'Bullish' | 'Bearish' | 'Neutral';
+  readonly strongerScenario: 'BUY' | 'SELL' | 'WAIT';
+  readonly why: string;
+  readonly buyTrigger: string;
+  readonly sellTrigger: string;
+  readonly invalidation: string;
+  readonly riskWarning: string;
+  readonly finalAction: 'BUY SETUP CONFIRMED' | 'SELL SETUP CONFIRMED' | 'WAIT FOR CONFIRMATION';
+}
+
+export interface Part6TradingScenariosReport {
+  readonly symbol: string;
+  readonly timeframe: TimeframeCode;
+  readonly generatedAtUtc: string;
+  readonly generatedAtCat: string;
+  readonly snapshotFingerprint: string;
+  readonly dataState: {
+    readonly isReliable: boolean;
+    readonly isStaleOrMissing: boolean;
+    readonly operationalLabel: string;
+    readonly warning: string | null;
+  };
+  readonly sellScenario: Part6DirectionalScenario;
+  readonly buyScenario: Part6DirectionalScenario;
+  readonly waitScenario: Part6WaitScenario;
+  readonly comparisonTable: ReadonlyArray<Part6ScenarioComparisonRow>;
+  readonly strongerScenario: 'BUY' | 'SELL' | 'NEUTRAL';
+  readonly comparisonSummary: string;
+  readonly breakoutRetestOverview: {
+    readonly bullish: BreakoutRetestAnalysis;
+    readonly bearish: BreakoutRetestAnalysis;
+  };
+  readonly economicNewsFilter: Part6EconomicNewsFilter;
+  readonly finalConclusion: Part6FinalConclusion;
+}
+
+export interface ScenarioHistoryTransitionRecord {
+  readonly id: string;
+  readonly symbol: string;
+  readonly timeframe: TimeframeCode;
+  readonly direction: 'BUY' | 'SELL';
+  readonly previousStatus: ScenarioLifecycleStatus;
+  readonly newStatus: ScenarioLifecycleStatus;
+  readonly recordedAtUtc: string;
+  readonly recordedAtCat: string;
+  readonly referencePrice: number;
+  readonly entryZoneLabel: string;
+  readonly invalidationLevel: number;
+  readonly note: string;
+}
+
 export interface Phase3IntelligenceSnapshot {
   readonly parameterVersion: string;
   readonly generatedAtUtc: string;
@@ -1285,6 +1538,7 @@ export interface Phase3IntelligenceSnapshot {
   readonly amd?: AmdAnalysis;
   readonly multiTimeframe?: MultiTimeframeAnalysis;
   readonly tradeSetup?: TradeSetupEvaluation;
+  readonly tradingScenarios?: Part6TradingScenariosReport;
   readonly shadowComparison?: ShadowComparisonReport;
 }
 

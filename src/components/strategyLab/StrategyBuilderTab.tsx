@@ -19,6 +19,10 @@ import {
 } from '../../engine/strategyLab/builderHelp';
 import { ModuleConclusionBar } from '../conclusions/ModuleConclusionBar';
 import { buildStrategyBuilderConclusion } from '../../engine/conclusions/strategyLabConclusions';
+import {
+  PROMOTION_STATUS_META,
+  resolveEffectivePromotionStatus,
+} from '../../engine/strategyLab/validationEngine';
 import type {
   AmdConditionMode,
   EmaConditionMode,
@@ -364,6 +368,8 @@ export function StrategyBuilderTab() {
                 const isSelected = s.id === activeStrategy.id;
                 const arch = archiveCountByStrategyId.get(s.id);
                 const isPaperArmed = paperState.enabledStrategyIds.includes(s.id);
+                const promoStatus = resolveEffectivePromotionStatus(s, paperState.enabledStrategyIds);
+                const promoMeta = PROMOTION_STATUS_META[promoStatus];
                 const badgeLabel =
                   s.status === 'ARCHIVED'
                     ? 'Archived'
@@ -392,9 +398,38 @@ export function StrategyBuilderTab() {
                           <span className="text-xs font-extrabold text-[#F8FAFC] truncate">
                             {s.name}
                           </span>
-                          <span className="text-[10px] font-mono text-[#94A3B8] shrink-0">
-                            {badgeLabel}
-                          </span>
+                          <div className="flex items-center gap-1 shrink-0">
+                            {s.optimizationRole && s.optimizationRole !== 'CUSTOM' && (
+                              <span
+                                className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded ${
+                                  s.optimizationRole === 'BASELINE'
+                                    ? 'bg-[#00E676]/15 text-[#00E676]'
+                                    : 'bg-[#11CDEF]/15 text-[#11CDEF]'
+                                }`}
+                              >
+                                {s.optimizationRole === 'BASELINE'
+                                  ? 'V0'
+                                  : s.optimizationRole === 'OPT_A_M15'
+                                    ? 'OPT-A'
+                                    : s.optimizationRole === 'OPT_B_SR'
+                                      ? 'OPT-B'
+                                      : s.optimizationRole === 'OPT_C_COMBINED'
+                                        ? 'OPT-C'
+                                        : s.optimizationRole === 'OPT_D_SWEEP'
+                                          ? 'OPT-D'
+                                          : 'STRICT'}
+                              </span>
+                            )}
+                            <span
+                              className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded border ${promoMeta.badgeClass}`}
+                              title={promoMeta.description}
+                            >
+                              {promoMeta.shortLabel}
+                            </span>
+                            <span className="text-[10px] font-mono text-[#94A3B8]">
+                              {badgeLabel}
+                            </span>
+                          </div>
                         </div>
                         <div className="text-[11px] font-mono text-[#11CDEF] mt-0.5">
                           {s.version} · {s.instrument} · {s.primaryTimeframe} ({s.supportingTimeframes.join('+')})

@@ -190,8 +190,10 @@ const REQUEST_TIMEOUT_MS = 15_000;
 const MIN_FORCE_REFRESH_COOLDOWN_MS = 15_000;
 const DEFAULT_INITIAL_OUTPUTSIZE = 120;
 const INCREMENTAL_OUTPUTSIZE = 14;
-const MAX_CACHED_BARS_PER_SERIES = 500;
-const MAX_DEEP_FETCH_OUTPUTSIZE = 500;
+const MAX_CACHED_BARS_PER_SERIES = 15_000;
+const MAX_DEEP_FETCH_OUTPUTSIZE = 5_000;
+const MAX_PAGINATED_HISTORY_BARS = 15_000;
+const MAX_PAGINATED_HISTORY_PAGES = 3;
 
 const seriesCache = new Map<string, CachedTwelveSeries>();
 const inFlightEndpointRequests = new Map<string, Promise<TwelveUpstreamResult>>();
@@ -1519,6 +1521,262 @@ export async function fetchTwelveDataSeries(
   } finally {
     inFlightSeriesRequests.delete(flightKey);
   }
+}
+
+export type TwelvePaginationStatus =
+  | 'COMPLETE'
+  | 'CACHED'
+  | 'PARTIAL_QUOTA'
+  | 'PROVIDER_EARLIEST_REACHED'
+  | 'PARTIAL_ERROR'
+  | 'ERROR';
+
+export interface TwelvePaginatedHistoryOutcome extends TwelveSeriesFetchOutcome {
+  pagesFetched: number;
+  providerMaxPerRequest: number;
+  maxSupportedPages: number;
+  requestedTargetBars: number;
+  requestedStartDateUtc: string | null;
+  paginationStatus: TwelvePaginationStatus;
+  paginationNote: string;
+}
+
+/**
+ * Retrieves deep verified historical OHLC series from Twelve Data using backward `end_date`
+ * pagination (up to 5,000 bars per API credit, max 3 pages = 15,000 bars) while honoring
+ * rate limits, daily credit caps, and warm cache reuse.
+ */
+export async function fetchTwelveDataHistoricalPaginated(
+  rawSymbol: string,
+  rawInterval: string,
+  options: {
+    targetBars?: number;
+    maxPages?: number;
+    requestedStartDateUtc?: string | null;
+    forceRefresh?: boolean;
+  } = {}
+): Promise<TwelvePaginatedHistoryOutcome> {
+  const symbol = rawSymbol.trim().toUpperCase();
+  const interval = rawInterval.trim();
+  const tfCode = INTERVAL_TO_CODE[interval] ?? interval;
+  const cacheKey = `${symbol}_${interval}`;
+  const requestedTargetBars =
+    typeof options.targetBars === 'number' && Number.isFinite(options.targetBars) && options.targetBars > 0
+      ? Math.max(100, Math.min(MAX_PAGINATED_HISTORY_BARS, Math.floor(options.targetBars)))
+      : MAX_DEEP_FETCH_OUTPUTSIZE;
+  const requestedPages =
+    typeof options.maxPages === 'number' && Number.isFinite(options.maxPages) && options.maxPages > 0
+      ? Math.max(1, Math.min(MAX_PAGINATED_HISTORY_PAGES, Math.floor(options.maxPages)))
+      : Math.max(1, Math.min(MAX_PAGINATED_HISTORY_PAGES, Math.ceil(requestedTargetBars / MAX_DEEP_FETCH_OUTPUTSIZE)));
+
+  const requestedStartDateUtc =
+    typeof options.requestedStartDateUtc === 'string' && options.requestedStartDateUtc.trim()
+      ? options.requestedStartDateUtc.trim()
+      : null;
+  const parsedReqStartMs = requestedStartDateUtc
+    ? Date.parse(
+        /^\d{4}-\d{2}-\d{2}$/.test(requestedStartDateUtc)
+          ? `${requestedStartDateUtc}T00:00:00Z`
+          : requestedStartDateUtc
+      )
+    : NaN;
+  const targetStartMs = Number.isFinite(parsedReqStartMs) ? parsedReqStartMs : null;
+
+  const existingCache = seriesCache.get(cacheKey);
+  const ttl = TWELVE_DATA_INTERVAL_TTL_MS[interval] ?? 180_000;
+  const now = Date.now();
+  const cacheAlreadyDeepEnough = Boolean(
+    existingCache &&
+      existingCache.candles.length > 0 &&
+      (existingCache.candles.length >= Math.floor(requestedTargetBars * 0.95) ||
+        (targetStartMs !== null && existingCache.candles[0].timestamp <= targetStartMs)) &&
+      !options.forceRefresh &&
+      now - existingCache.fetchedAtEpochMs < Math.max(ttl, 300_000)
+  );
+
+  if (cacheAlreadyDeepEnough && existingCache) {
+    usageStats.cacheHits += 1;
+    const latestCachedTs = existingCache.candles[existingCache.candles.length - 1]?.datetimeUtc ?? null;
+    const logEntry = recordStructuredRequestLog({
+      symbol,
+      timeframe: tfCode,
+      endpointCategory: 'TIME_SERIES',
+      httpStatus: 200,
+      providerResponseStatus: 'history_cache_hit',
+      returnedCandleCount: existingCache.candles.length,
+      dataTimestamp: latestCachedTs,
+      cacheStatus: 'HIT',
+      diagnosticErrorCategory: null,
+      errorMessage: null,
+      latencyMs: 0,
+    });
+    return {
+      ok: true,
+      fromCache: true,
+      symbol,
+      interval,
+      candles: existingCache.candles,
+      currencyBase: existingCache.currencyBase,
+      currencyQuote: existingCache.currencyQuote,
+      instrumentType: existingCache.instrumentType,
+      exchange: existingCache.exchange,
+      exchangeTimezone: existingCache.exchangeTimezone,
+      rawLatestDatetime: existingCache.rawLatestDatetime,
+      hasReliableVolume: existingCache.hasReliableVolume,
+      fetchedAtUtc: existingCache.fetchedAtUtc,
+      fetchedAtEpochMs: existingCache.fetchedAtEpochMs,
+      errorCategory: null,
+      diagnosticErrorCategory: null,
+      errorMessage: null,
+      retryAfterSeconds: null,
+      requestLog: logEntry,
+      pagesFetched: 0,
+      providerMaxPerRequest: MAX_DEEP_FETCH_OUTPUTSIZE,
+      maxSupportedPages: MAX_PAGINATED_HISTORY_PAGES,
+      requestedTargetBars,
+      requestedStartDateUtc,
+      paginationStatus: 'CACHED',
+      paginationNote: `Reused ${existingCache.candles.length} cached verified ${tfCode} candles without consuming additional Twelve Data credits.`,
+    };
+  }
+
+  // Page 1: ensure head of series up to 5,000 bars is fetched/cached cleanly
+  const firstPageSize = Math.min(requestedTargetBars, MAX_DEEP_FETCH_OUTPUTSIZE);
+  const headOutcome = await fetchTwelveDataSeries(
+    symbol,
+    interval,
+    Boolean(options.forceRefresh),
+    firstPageSize
+  );
+
+  if (!headOutcome.ok || headOutcome.candles.length === 0) {
+    return {
+      ...headOutcome,
+      pagesFetched: 0,
+      providerMaxPerRequest: MAX_DEEP_FETCH_OUTPUTSIZE,
+      maxSupportedPages: MAX_PAGINATED_HISTORY_PAGES,
+      requestedTargetBars,
+      requestedStartDateUtc,
+      paginationStatus: 'ERROR',
+      paginationNote:
+        headOutcome.errorMessage ?? `Unable to retrieve initial historical ${tfCode} page from Twelve Data.`,
+    };
+  }
+
+  let pagesFetched = headOutcome.fromCache ? 0 : 1;
+  let workingCandles = [...headOutcome.candles];
+  let paginationStatus: TwelvePaginationStatus = headOutcome.fromCache ? 'CACHED' : 'COMPLETE';
+  let paginationNote = headOutcome.fromCache
+    ? `Loaded ${workingCandles.length} cached ${tfCode} bars.`
+    : `Fetched ${workingCandles.length} ${tfCode} bars (1 credit, Twelve Data max 5,000/call).`;
+
+  const { apiKey } = resolveTwelveDataApiKey();
+  const precision = inferPrecision(symbol);
+
+  // Subsequent backward pages (`end_date = oldestBar.datetimeUtc`) when deeper history requested
+  while (
+    apiKey &&
+    pagesFetched < requestedPages &&
+    workingCandles.length < requestedTargetBars &&
+    (targetStartMs === null || workingCandles[0].timestamp > targetStartMs)
+  ) {
+    // Respect Twelve Data Basic Free quota (never exhaust last 1 credit if another timeframe/chart needs room, or defer cleanly)
+    const budget = checkLocalCreditBudget('CHART');
+    if (!budget.allowed) {
+      paginationStatus = 'PARTIAL_QUOTA';
+      paginationNote = `Stopped historical pagination cleanly after ${workingCandles.length} ${tfCode} bars (${pagesFetched} page(s)): ${budget.reason}`;
+      break;
+    }
+
+    const oldestBar = workingCandles[0];
+    if (!oldestBar?.datetimeUtc) break;
+
+    const prevEarliestMs = oldestBar.timestamp;
+    const pageParams = {
+      symbol,
+      interval,
+      outputsize: String(MAX_DEEP_FETCH_OUTPUTSIZE),
+      end_date: oldestBar.datetimeUtc,
+      timezone: 'UTC',
+      order: 'ASC',
+    };
+
+    const pageRes = await callTwelveDataEndpoint('/time_series', pageParams, apiKey, 'CHART');
+    if (!pageRes.ok) {
+      paginationStatus = pageRes.errorCategory === 'RATE_LIMIT_REACHED' ? 'PARTIAL_QUOTA' : 'PARTIAL_ERROR';
+      paginationNote = `Loaded ${workingCandles.length} ${tfCode} bars before pagination stopped: ${pageRes.errorMessage ?? 'API error'}`;
+      break;
+    }
+
+    pagesFetched += 1;
+    const rawValues = Array.isArray(pageRes.data.values) ? pageRes.data.values : [];
+    const { candles: parsedOlder } = parseTwelveValuesToCandles(rawValues, interval, precision);
+    const strictlyOlderCount = parsedOlder.filter((c) => c.timestamp < prevEarliestMs).length;
+
+    if (strictlyOlderCount === 0) {
+      paginationStatus = 'PROVIDER_EARLIEST_REACHED';
+      paginationNote = `Provider returned 0 earlier ${tfCode} candles beyond ${oldestBar.datetimeUtc.slice(0, 10)}; loaded maximum available (${workingCandles.length} bars).`;
+      break;
+    }
+
+    workingCandles = mergeIncrementalCandles(workingCandles, parsedOlder, interval);
+
+    const updatedCache = seriesCache.get(cacheKey);
+    const refreshedEntry: CachedTwelveSeries = {
+      symbol,
+      interval,
+      candles: workingCandles,
+      fetchedAtEpochMs: updatedCache?.fetchedAtEpochMs ?? Date.now(),
+      fetchedAtUtc: updatedCache?.fetchedAtUtc ?? formatUtcHms(new Date()),
+      currencyBase: headOutcome.currencyBase,
+      currencyQuote: headOutcome.currencyQuote,
+      instrumentType: headOutcome.instrumentType,
+      exchange: headOutcome.exchange,
+      exchangeTimezone: headOutcome.exchangeTimezone,
+      rawLatestDatetime: headOutcome.rawLatestDatetime,
+      hasReliableVolume: headOutcome.hasReliableVolume,
+    };
+    seriesCache.set(cacheKey, refreshedEntry);
+
+    recordStructuredRequestLog({
+      requestId: pageRes.requestId,
+      symbol,
+      timeframe: tfCode,
+      endpointCategory: 'TIME_SERIES',
+      httpStatus: pageRes.httpStatus,
+      providerResponseStatus: pageRes.providerResponseStatus,
+      returnedCandleCount: workingCandles.length,
+      dataTimestamp: workingCandles[0]?.datetimeUtc ?? null,
+      cacheStatus: 'MISS',
+      diagnosticErrorCategory: null,
+      errorMessage: null,
+      latencyMs: pageRes.latencyMs,
+    });
+
+    paginationStatus = 'COMPLETE';
+    paginationNote = `Paginated ${pagesFetched} page(s) (${workingCandles.length} verified ${tfCode} bars from ${workingCandles[0]?.datetimeUtc.slice(0, 16) ?? '—'} to ${workingCandles[workingCandles.length - 1]?.datetimeUtc.slice(0, 16) ?? '—'} UTC).`;
+  }
+
+  if (
+    targetStartMs !== null &&
+    workingCandles.length > 0 &&
+    workingCandles[0].timestamp > targetStartMs &&
+    paginationStatus === 'COMPLETE'
+  ) {
+    paginationNote = `Loaded ${workingCandles.length} verified ${tfCode} bars (earliest ${workingCandles[0].datetimeUtc.slice(0, 10)}); requested start ${requestedStartDateUtc} exceeds current page cap (${requestedPages}×5,000 bars).`;
+  }
+
+  return {
+    ...headOutcome,
+    candles: workingCandles,
+    pagesFetched,
+    providerMaxPerRequest: MAX_DEEP_FETCH_OUTPUTSIZE,
+    maxSupportedPages: MAX_PAGINATED_HISTORY_PAGES,
+    requestedTargetBars,
+    requestedStartDateUtc,
+    paginationStatus,
+    paginationNote,
+  };
 }
 
 export async function runTwelveDataConnectionTests(): Promise<Record<string, unknown>> {
