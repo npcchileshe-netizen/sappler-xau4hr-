@@ -37,7 +37,10 @@ import {
   detectSupportResistance,
 } from '../engine/argonAnalysisEngine';
 import {
+  calculateOpenTradesExposure,
   calculateUnrealizedPnl,
+  calculateVerifiedPositionSize,
+  computeSharedRiskReward,
   formatRawPrice,
   getDefaultBrokerSpec,
   getGeneralPipMultiplier,
@@ -61,6 +64,7 @@ import {
   type AnalysisContextMeta,
   type BrokerSpecificationProfile,
   type DirectionalSetupScenario,
+  type EntryEligibilityStatus,
   type ImmutableAlertSnapshotRecord,
   type IntelligenceEngineMode,
   type ManualSRLevel,
@@ -73,6 +77,12 @@ import {
   type SurveillanceLifecycleEvent,
   type SurveillanceSetupState,
 } from '../engine/intelligence/types';
+import { loadStrategyLabStorage } from '../engine/strategyLab/storage';
+import {
+  buildActiveStrategySignature,
+  normalizeDeploymentState,
+} from '../engine/strategyLab/strategyManager';
+import type { ActiveStrategyDeploymentRecord } from '../engine/strategyLab/types';
 import type {
   AlertCondition,
   AlertDialogPrefill,
@@ -589,6 +599,11 @@ interface ArgonState {
   scenarioLifecycleHistory: ScenarioHistoryTransitionRecord[];
   isAnalyzing: boolean;
   intelligenceEngineMode: IntelligenceEngineMode;
+  activeStrategyDeployment: ActiveStrategyDeploymentRecord;
+  syncActiveStrategyDeployment: (
+    deployment: ActiveStrategyDeploymentRecord,
+    triggerRecompute?: boolean
+  ) => void;
 
   // Module 7: On-Demand Cached AI Market Commentary & MTF Loader
   aiCommentaryCache: Record<string, AiMarketCommentaryResponse>;
@@ -710,7 +725,8 @@ interface ArgonState {
   sendSetupToRiskDesk: (
     scenario: DirectionalSetupScenario,
     decisionLabel?: string,
-    setupStatus?: string
+    setupStatus?: string,
+    entryEligibilityStatus?: EntryEligibilityStatus
   ) => boolean;
   clearPendingRiskDeskTransfer: () => void;
 
@@ -781,6 +797,25 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
   scenarioLifecycleHistory: [],
   isAnalyzing: false,
   intelligenceEngineMode: initialGeneralPrefs.intelligenceEngineMode,
+  activeStrategyDeployment: (() => {
+    const lab = loadStrategyLabStorage();
+    return normalizeDeploymentState({
+      strategies: lab.strategies,
+      activeDeployment: lab.activeDeployment ?? null,
+      deploymentHistory: lab.deploymentHistory ?? null,
+    }).activeDeployment;
+  })(),
+
+  syncActiveStrategyDeployment: (deployment, triggerRecompute = true) => {
+    const prev = get().activeStrategyDeployment;
+    const prevSig = buildActiveStrategySignature(prev);
+    const nextSig = buildActiveStrategySignature(deployment);
+    if (prevSig === nextSig) return;
+    set({ activeStrategyDeployment: deployment });
+    if (triggerRecompute) {
+      get().recomputeAnalysis();
+    }
+  },
 
   aiCommentaryCache: {},
   aiCommentaryLoading: false,
@@ -842,6 +877,12 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       loadLocalCache<unknown>(LOCAL_WORKSPACE_UID, 'riskSettings', null),
       DEFAULT_RISK_SETTINGS
     );
+    const labBoot = loadStrategyLabStorage();
+    const syncedDeployment = normalizeDeploymentState({
+      strategies: labBoot.strategies,
+      activeDeployment: labBoot.activeDeployment ?? null,
+      deploymentHistory: labBoot.deploymentHistory ?? null,
+    }).activeDeployment;
 
     if (storageOk) {
       saveLocalCache(LOCAL_WORKSPACE_UID, 'trades', cachedTrades);
@@ -856,6 +897,7 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       trades: cachedTrades,
       alerts: cachedAlerts,
       riskSettings: cachedRisk,
+      activeStrategyDeployment: syncedDeployment,
     });
 
     // Kick off market data sync, RSS wire, and Web Worker analysis immediately
@@ -1722,6 +1764,7 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
     };
 
     const reqId = ++workerRequestCounter;
+    const activeStratSig = buildActiveStrategySignature(s.activeStrategyDeployment);
     const context: AnalysisContextMeta = {
       requestId: reqId,
       symbol: inst.symbol,
@@ -1731,6 +1774,7 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       manualLevelsVersion,
       newsDataVersion,
       ohlcFingerprint: buildOhlcFp(s.seriesCache, inst.symbol),
+      activeStrategySignature: activeStratSig,
     };
     latestDispatchedContext = context;
 
@@ -1766,6 +1810,7 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       analysisContext: context,
       engineMode: s.intelligenceEngineMode,
       marketSnapshot,
+      activeStrategy: s.activeStrategyDeployment,
     };
 
     const runMainThreadFallback = () => {
@@ -1805,7 +1850,7 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
           latestState.manualSRLevels[latestSymKey] ??
           latestState.manualSRLevels[latestState.selectedSymbol] ??
           [];
-        // Complete worker context validation (including ohlcFingerprint)
+        // Complete worker context validation (including ohlcFingerprint & activeStrategySignature)
         const expectedLiveContext: AnalysisContextMeta | null = latestDispatchedContext
           ? {
               requestId: latestDispatchedContext.requestId,
@@ -1816,6 +1861,9 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
               manualLevelsVersion: computeManualLevelsVersion(liveManualLevels),
               newsDataVersion: computeNewsDataVersion(latestState.news),
               ohlcFingerprint: buildOhlcFp(latestState.seriesCache, latestState.selectedSymbol),
+              activeStrategySignature: buildActiveStrategySignature(
+                latestState.activeStrategyDeployment
+              ),
             }
           : null;
 
@@ -2062,6 +2110,7 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
     const inst = s.instruments.find((i) => i.symbol === symbol) ?? s.instruments[0];
     const liveEntry = entryPrice && entryPrice > 0 ? entryPrice : inst.currentPrice;
     const safeLot = Math.min(10000, Math.max(0.01, Number(lotSize)));
+    const dep = s.activeStrategyDeployment;
     const newTrade: TradeRecord = {
       id: sanitizeDocId(`trade_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`),
       userId: LOCAL_WORKSPACE_UID,
@@ -2076,6 +2125,10 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       closePrice: null,
       closeTime: null,
       realizedPnl: 0,
+      strategyId: dep.strategyId,
+      strategyName: dep.strategyName,
+      strategyVersion: dep.strategyVersion,
+      deploymentId: dep.deploymentId,
     };
 
     const nextTrades = [newTrade, ...s.trades];
@@ -2086,8 +2139,8 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
     });
 
     get().pushToast({
-      title: `Paper Order Executed`,
-      message: `${type} ${safeLot.toFixed(2)} Lots ${inst.symbol} @ ${formatRawPrice(liveEntry, inst.decimalPlaces)}`,
+      title: `Paper Order Executed (${dep.strategyVersion})`,
+      message: `${type} ${safeLot.toFixed(2)} Lots ${inst.symbol} @ ${formatRawPrice(liveEntry, inst.decimalPlaces)} · ${dep.strategyName}`,
       variant: 'success',
     });
   },
@@ -2338,13 +2391,23 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
     });
   },
 
-  sendSetupToRiskDesk: (scenario, decisionLabel, setupStatus) => {
+  sendSetupToRiskDesk: (scenario, decisionLabel, setupStatus, entryEligibilityStatus) => {
     const s = get();
     const report = s.xauAnalysisReport;
     const symbol = report?.symbol ?? s.selectedSymbol ?? 'XAU/USD';
     const timeframe =
       report?.intelligence?.tradeSetup?.timeframe ?? report?.primaryTimeframe ?? s.selectedTimeframe;
-    const entryMid = Number(((scenario.entryZoneMin + scenario.entryZoneMax) / 2).toFixed(4));
+    const instrument = s.instruments.find((i) => i.symbol === symbol) ?? s.instruments[0];
+    const decimalPlaces = instrument?.decimalPlaces ?? 2;
+    const entryZoneLow = Math.min(scenario.entryZoneMin, scenario.entryZoneMax);
+    const entryZoneHigh = Math.max(scenario.entryZoneMin, scenario.entryZoneMax);
+    const rawMid =
+      Number.isFinite(scenario.entryReferencePrice) &&
+      scenario.entryReferencePrice >= entryZoneLow &&
+      scenario.entryReferencePrice <= entryZoneHigh
+        ? scenario.entryReferencePrice
+        : (entryZoneLow + entryZoneHigh) / 2;
+    const entryMid = Number(rawMid.toFixed(decimalPlaces));
     const geom = validateDirectionalTradeGeometry({
       direction: scenario.direction,
       entryPrice: entryMid,
@@ -2354,10 +2417,21 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       tp3: scenario.tp3 ?? undefined,
     });
 
-    if (!geom.valid) {
+    const slConsistent =
+      scenario.direction === 'SELL'
+        ? scenario.stopLoss > scenario.invalidationLevel &&
+          scenario.invalidationLevel > entryZoneHigh
+        : scenario.stopLoss < scenario.invalidationLevel &&
+          scenario.invalidationLevel < entryZoneLow;
+
+    if (!geom.valid || !slConsistent) {
       s.pushToast({
         title: 'Invalid Trade Geometry Blocked',
-        message: geom.errors[0] ?? 'Entry/SL/TP geometry failed directional validation.',
+        message: !geom.valid
+          ? (geom.errors[0] ?? 'Entry/SL/TP geometry failed directional validation.')
+          : scenario.direction === 'SELL'
+            ? `SELL stop loss (${scenario.stopLoss.toFixed(decimalPlaces)}) must sit strictly above invalidation (${scenario.invalidationLevel.toFixed(decimalPlaces)}) and entry ceiling (${entryZoneHigh.toFixed(decimalPlaces)}).`
+            : `BUY stop loss (${scenario.stopLoss.toFixed(decimalPlaces)}) must sit strictly below invalidation (${scenario.invalidationLevel.toFixed(decimalPlaces)}) and entry floor (${entryZoneLow.toFixed(decimalPlaces)}).`,
         variant: 'error',
       });
       return false;
@@ -2368,28 +2442,97 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
         ? setupStatus
         : report?.intelligence?.tradeSetup?.opportunityStatus ?? 'DEVELOPING';
 
+    const spotPrice = report?.currentPrice ?? instrument?.currentPrice ?? entryMid;
+    const sharedRr = computeSharedRiskReward({
+      direction: scenario.direction,
+      executableEntryPrice: entryMid,
+      currentSpotPrice: spotPrice,
+      stopLoss: scenario.stopLoss,
+      tp1: scenario.tp1,
+      tp2: scenario.tp2,
+      tp3: scenario.tp3 ?? undefined,
+      decimalPlaces,
+    });
+
+    const brokerSpec =
+      s.brokerSpecsBySymbol[symbol.toUpperCase()] ??
+      getDefaultBrokerSpec(symbol, instrument?.category ?? 'METALS');
+    const openExposure = calculateOpenTradesExposure({
+      openTrades: Array.isArray(s.trades) ? s.trades : [],
+      externalOpenCount: s.riskSettings.externalOpenPositionsCount,
+      externalOpenLots: s.riskSettings.externalOpenTotalLots,
+      externalOpenRiskUsd: s.riskSettings.externalOpenRiskUsd,
+      getSpec: (sym) =>
+        s.brokerSpecsBySymbol[sym.toUpperCase()] ?? getDefaultBrokerSpec(sym, 'METALS'),
+    });
+    const posCalc = calculateVerifiedPositionSize({
+      accountBalance: s.riskSettings.accountBalance,
+      accountEquity: s.riskSettings.accountEquity,
+      riskPercent: s.riskSettings.riskPercent,
+      leverage: s.riskSettings.leverage,
+      maxDailyDrawdownPercent: s.riskSettings.maxDailyDrawdownPercent,
+      entryPrice: entryMid,
+      stopLoss: scenario.stopLoss,
+      tp1: scenario.tp1,
+      direction: scenario.direction,
+      decimalPlaces,
+      brokerSpec,
+      existingOpenPositionsCount: openExposure.totalOpenCount,
+      existingOpenTotalLots: openExposure.totalOpenLots,
+      existingOpenRiskUsd: openExposure.totalOpenRiskUsd,
+    });
+
+    const brokerVerified = Boolean(brokerSpec.verifiedByUser);
+    const lotSizeApproved = Boolean(
+      brokerVerified &&
+        posCalc.isCalculable &&
+        posCalc.roundedLotSize > 0 &&
+        !posCalc.minLotExceedsRisk &&
+        !posCalc.exceedsMaxDailyDrawdown &&
+        !posCalc.exceedsCombinedExposureCap
+    );
+    const approvedLotSize = lotSizeApproved
+      ? Number(posCalc.roundedLotSize.toFixed(2))
+      : null;
+    const estimatedUnverifiedLots =
+      !brokerVerified && posCalc.isCalculable && posCalc.roundedLotSize > 0
+        ? Number(posCalc.roundedLotSize.toFixed(2))
+        : null;
+    const verificationWarning = !brokerVerified
+      ? 'Unverified broker contract specs — estimated sizing only. Confirm contract size, tick size, tick value, lot step and min lot in Risk Desk before approving trade size.'
+      : !lotSizeApproved && posCalc.riskLimitWarning
+        ? posCalc.riskLimitWarning
+        : null;
+
     const payload: RiskDeskTransferPayload = {
       transferId: `rdt_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
       symbol,
       direction: scenario.direction,
       sourceTimeframe: timeframe,
       entryPrice: entryMid,
-      entryZoneMin: scenario.entryZoneMin,
-      entryZoneMax: scenario.entryZoneMax,
+      entryZoneMin: entryZoneLow,
+      entryZoneMax: entryZoneHigh,
       stopLoss: scenario.stopLoss,
       tp1: scenario.tp1,
       tp2: scenario.tp2,
       tp3: scenario.tp3 ?? null,
-      riskRewardTp1: scenario.riskRewardTp1,
-      riskRewardTp2: scenario.riskRewardTp2,
+      riskRewardTp1: sharedRr.rr1,
+      riskRewardTp2: sharedRr.rr2 ?? scenario.riskRewardTp2,
       invalidationLevel: scenario.invalidationLevel,
       invalidationCondition: scenario.invalidationReason,
       confirmationCondition: scenario.confirmationRequired,
       decisionLabel: decisionLabel ?? report?.intelligence?.tradeSetup?.decisionLabel ?? scenario.direction,
       setupStatus: resolvedStatus,
       transferredAtUtc: new Date().toISOString().replace('T', ' ').slice(0, 19),
-      geometryValid: geom.valid,
+      geometryValid: geom.valid && slConsistent,
       geometryErrors: geom.errors,
+      brokerVerified,
+      lotSizeApproved,
+      approvedLotSize,
+      estimatedUnverifiedLots,
+      entryEligibilityStatus,
+      rrCalculationFormula: sharedRr.calculationFormula,
+      verificationWarning,
     };
 
     set({
@@ -2397,11 +2540,19 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       pendingRiskDeskTransfer: payload,
       activeScreen: 'RISK_DESK',
     });
-    s.pushToast({
-      title: 'Setup Sent to Risk Desk',
-      message: `${symbol} ${scenario.direction} (${timeframe}) loaded into Risk Desk for sizing.`,
-      variant: 'success',
-    });
+    s.pushToast(
+      !brokerVerified
+        ? {
+            title: 'Loaded for Broker Confirmation',
+            message: `${symbol} ${scenario.direction} loaded into Risk Desk. Broker specs are unverified (${estimatedUnverifiedLots !== null ? `~${estimatedUnverifiedLots.toFixed(2)}L est.` : 'unverified'}) — confirm specs before approving size.`,
+            variant: 'warning',
+          }
+        : {
+            title: 'Setup Sent to Risk Desk',
+            message: `${symbol} ${scenario.direction} (${timeframe}) loaded into Risk Desk (${sharedRr.rr1.toFixed(2)}R TP1).`,
+            variant: 'success',
+          }
+    );
     return true;
   },
 
@@ -2424,7 +2575,9 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
     const symbol = report?.symbol ?? s.selectedSymbol ?? 'XAU/USD';
     const timeframe =
       report?.intelligence?.tradeSetup?.timeframe ?? report?.primaryTimeframe ?? s.selectedTimeframe;
-    const entryMid = (scenario.entryZoneMin + scenario.entryZoneMax) / 2;
+    const entryZoneLow = Math.min(scenario.entryZoneMin, scenario.entryZoneMax);
+    const entryZoneHigh = Math.max(scenario.entryZoneMin, scenario.entryZoneMax);
+    const entryMid = (entryZoneLow + entryZoneHigh) / 2;
     const geom = validateDirectionalTradeGeometry({
       direction: scenario.direction,
       entryPrice: entryMid,
@@ -2433,10 +2586,19 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       tp2: scenario.tp2,
       tp3: scenario.tp3 ?? undefined,
     });
-    if (!geom.valid) {
+    const slConsistent =
+      scenario.direction === 'SELL'
+        ? scenario.stopLoss > scenario.invalidationLevel &&
+          scenario.invalidationLevel > entryZoneHigh
+        : scenario.stopLoss < scenario.invalidationLevel &&
+          scenario.invalidationLevel < entryZoneLow;
+
+    if (!geom.valid || !slConsistent) {
       s.pushToast({
         title: 'Cannot Monitor Invalid Setup',
-        message: geom.errors[0] ?? 'Trade geometry failed directional validation.',
+        message: !geom.valid
+          ? (geom.errors[0] ?? 'Trade geometry failed directional validation.')
+          : 'Stop loss contradicts stated invalidation or entry zone boundary.',
         variant: 'error',
       });
       return;
@@ -2451,7 +2613,7 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       price: report?.currentPrice ?? entryMid,
       timestamp: now,
       timestampUtc: nowUtc,
-      note: `Added ${symbol} ${scenario.direction} (${timeframe}) zone ${scenario.entryZoneMin.toFixed(2)}–${scenario.entryZoneMax.toFixed(2)} to active surveillance (${decisionLabel ?? scenario.direction}).`,
+      note: `Added ${symbol} ${scenario.direction} (${timeframe}) zone ${entryZoneLow.toFixed(2)}–${entryZoneHigh.toFixed(2)} to active surveillance (${decisionLabel ?? scenario.direction}).`,
     };
 
     const newSetup: MonitoredSurveillanceSetup = {
@@ -2459,8 +2621,8 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       symbol,
       direction: scenario.direction,
       sourceTimeframe: timeframe,
-      entryZoneMin: Math.min(scenario.entryZoneMin, scenario.entryZoneMax),
-      entryZoneMax: Math.max(scenario.entryZoneMin, scenario.entryZoneMax),
+      entryZoneMin: entryZoneLow,
+      entryZoneMax: entryZoneHigh,
       confirmationCondition: scenario.confirmationRequired,
       stopLoss: scenario.stopLoss,
       tp1: scenario.tp1,
@@ -2487,7 +2649,7 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
 
     s.pushToast({
       title: 'Added to Active Surveillance',
-      message: `Monitoring ${symbol} ${scenario.direction} zone (${scenario.entryZoneMin.toFixed(2)}–${scenario.entryZoneMax.toFixed(2)}). Advisory only — no auto-execution.`,
+      message: `Monitoring ${symbol} ${scenario.direction} zone (${entryZoneLow.toFixed(2)}–${entryZoneHigh.toFixed(2)}). Advisory only — no auto-execution.`,
       variant: 'success',
     });
   },
@@ -3143,6 +3305,7 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
         brokerSpec: s.brokerSpecsBySymbol[symKey] ?? s.brokerSpecsBySymbol[inst.symbol] ?? null,
         openTrades: s.trades.filter((t) => t.status === 'OPEN'),
         engineMode: s.intelligenceEngineMode,
+        activeStrategy: s.activeStrategyDeployment,
       });
       set({
         xauAnalysisReport: report,

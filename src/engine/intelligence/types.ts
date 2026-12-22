@@ -1270,6 +1270,7 @@ export interface AnalysisContextMeta {
   readonly manualLevelsVersion: string;
   readonly newsDataVersion: string;
   readonly ohlcFingerprint?: string;
+  readonly activeStrategySignature?: string;
 }
 
 // ============================================================================
@@ -1326,12 +1327,59 @@ export interface ScenarioAmdLiquidityDetail {
   readonly hypothesisNote: string;
 }
 
+export type EntryEligibilityStatus =
+  | 'PRICE_INSIDE_ENTRY_ZONE'
+  | 'ENTRY_ZONE_NOT_REACHED'
+  | 'ENTRY_ZONE_PASSED'
+  | 'RETEST_REQUIRED'
+  | 'SETUP_INVALIDATED';
+
+export interface Part6EntryEligibility {
+  readonly status: EntryEligibilityStatus;
+  readonly label: string;
+  readonly isImmediatelyExecutable: boolean;
+  readonly currentPrice: number;
+  readonly distanceFromZonePrice: number;
+  readonly distanceFromZoneAtr: number;
+  readonly explanation: string;
+  readonly requiredAction: string;
+}
+
+export interface TimeframeFreshnessCheck {
+  readonly timeframe: 'D1' | 'H4' | 'H1' | 'M15';
+  readonly status: 'FRESH' | 'STALE' | 'MISSING' | 'INCOMPLETE_BAR_PRESENT' | 'UNLOADED';
+  readonly closedCount: number;
+  readonly incompleteCount: number;
+  readonly missingGapCount: number;
+  readonly latestClosedUtc: string | null;
+  readonly latestBarUtc: string | null;
+  readonly ageHours: number | null;
+  readonly note: string;
+}
+
+export interface Part6DataFreshnessAudit {
+  readonly isReliable: boolean;
+  readonly isStaleOrMissing: boolean;
+  readonly operationalLabel: string;
+  readonly hasConflictingTimestamps: boolean;
+  readonly hasHistoricalStructureSignal: boolean;
+  readonly h4SignalAgeHours: number | null;
+  readonly h4SignalTimestampUtc: string | null;
+  readonly h4SignalAgeLabel: string | null;
+  readonly timeframeChecks: ReadonlyArray<TimeframeFreshnessCheck>;
+  readonly flags: ReadonlyArray<string>;
+  readonly warning: string | null;
+}
+
 export interface ScenarioPositionCalculation {
   readonly isCalculable: boolean;
   readonly isSafeToTrade: boolean;
   readonly safetyStatusLabel: 'VERIFIED_SAFE' | 'UNVERIFIED_SPEC' | 'OVER_RISK' | 'BLOCKED';
   readonly brokerLabel: string;
   readonly isBrokerVerified: boolean;
+  readonly estimatedSizingOnly: boolean;
+  readonly requiresBrokerConfirmation: boolean;
+  readonly approvedTradeSizeLots: number | null;
   readonly accountCurrency: string;
   readonly accountBalance: number;
   readonly riskPercent: number;
@@ -1348,6 +1396,7 @@ export interface ScenarioPositionCalculation {
   readonly riskRewardTp1: number;
   readonly riskRewardTp2: number | null;
   readonly riskRewardTp3: number | null;
+  readonly rrCalculationBasis: string;
   readonly exceedsRiskLimit: boolean;
   readonly existingOpenPositionsCount: number;
   readonly combinedRiskPercent: number;
@@ -1363,6 +1412,7 @@ export interface Part6DirectionalScenario {
   readonly directionalBias: 'BEARISH' | 'BULLISH';
   readonly isCountertrend: boolean;
   readonly countertrendLabel: string | null;
+  readonly entryEligibility: Part6EntryEligibility;
   readonly matchedTriggerTypes: ReadonlyArray<string>;
   readonly explanation: string;
   readonly relevantZoneLabel: string;
@@ -1378,11 +1428,18 @@ export interface Part6DirectionalScenario {
   };
   readonly stopLoss: {
     readonly price: number;
+    readonly protectedSwingLevel: number | null;
+    readonly atrBufferPrice: number;
+    readonly calculationFormula: string;
     readonly reasoning: string;
     readonly distancePrice: number;
+    readonly distanceAtr: number;
     readonly excessiveDistance: boolean;
+    readonly isConsistent: boolean;
+    readonly validationError: string | null;
   };
   readonly takeProfits: {
+    readonly executableEntryPrice: number;
     readonly tp1: number;
     readonly tp2: number;
     readonly tp3: number | null;
@@ -1390,6 +1447,7 @@ export interface Part6DirectionalScenario {
     readonly rr2: number;
     readonly rr3: number | null;
     readonly spotRr1: number | null;
+    readonly calculationFormula: string;
   };
   readonly invalidation: {
     readonly level: number;
@@ -1482,6 +1540,11 @@ export interface Part6FinalConclusion {
   readonly invalidation: string;
   readonly riskWarning: string;
   readonly finalAction: 'BUY SETUP CONFIRMED' | 'SELL SETUP CONFIRMED' | 'WAIT FOR CONFIRMATION';
+  readonly preferredScenarioSummary?: string;
+  readonly entryZoneSummary?: string;
+  readonly stopLossSummary?: string;
+  readonly targetsSummary?: string;
+  readonly riskRewardSummary?: string;
 }
 
 export interface Part6TradingScenariosReport {
@@ -1495,6 +1558,7 @@ export interface Part6TradingScenariosReport {
     readonly isStaleOrMissing: boolean;
     readonly operationalLabel: string;
     readonly warning: string | null;
+    readonly audit: Part6DataFreshnessAudit;
   };
   readonly sellScenario: Part6DirectionalScenario;
   readonly buyScenario: Part6DirectionalScenario;
@@ -1525,6 +1589,27 @@ export interface ScenarioHistoryTransitionRecord {
   readonly note: string;
 }
 
+export interface ActiveStrategyRuntimeInfo {
+  readonly deploymentId: string;
+  readonly strategyId: string;
+  readonly strategyName: string;
+  readonly strategyVersion: string;
+  readonly activatedAtUtc: string;
+  readonly isDefaultV0Control: boolean;
+  readonly minRiskReward: number;
+  readonly targetRMultiple: number;
+  readonly emaFastPeriod: number;
+  readonly emaSlowPeriod: number;
+  readonly emaEnforcement: string;
+  readonly stopLossAtrBuffer: number;
+  readonly liquiditySweepMode: string;
+  readonly entryConfirmation: string;
+  readonly srMode: string;
+  readonly srProximityAtr: number;
+  readonly newsRestriction: string;
+  readonly parameterSummary: string;
+}
+
 export interface Phase3IntelligenceSnapshot {
   readonly parameterVersion: string;
   readonly generatedAtUtc: string;
@@ -1532,6 +1617,7 @@ export interface Phase3IntelligenceSnapshot {
   readonly indicatorReadiness?: PrimaryIndicatorsReadinessReport;
   readonly unifiedSR?: UnifiedSRHierarchy;
   readonly context: AnalysisContextMeta;
+  readonly activeStrategy?: ActiveStrategyRuntimeInfo;
   readonly marketStructure: MarketStructureAnalysis;
   readonly supportResistance?: SupportResistanceAnalysis;
   readonly liquidity?: LiquidityAnalysis;
@@ -1635,6 +1721,13 @@ export interface RiskDeskTransferPayload {
   readonly transferredAtUtc: string;
   readonly geometryValid: boolean;
   readonly geometryErrors: ReadonlyArray<string>;
+  readonly brokerVerified?: boolean;
+  readonly lotSizeApproved?: boolean;
+  readonly approvedLotSize?: number | null;
+  readonly estimatedUnverifiedLots?: number | null;
+  readonly entryEligibilityStatus?: EntryEligibilityStatus;
+  readonly rrCalculationFormula?: string;
+  readonly verificationWarning?: string | null;
 }
 
 export interface ImmutableAlertSnapshotRecord {

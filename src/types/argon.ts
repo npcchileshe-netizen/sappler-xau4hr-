@@ -468,6 +468,10 @@ export interface TradeRecord {
   closePrice: number | null;
   closeTime: number | null;
   realizedPnl: number;
+  strategyId?: string;
+  strategyName?: string;
+  strategyVersion?: string;
+  deploymentId?: string;
 }
 
 export interface RiskSettings {

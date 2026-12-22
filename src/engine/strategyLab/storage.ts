@@ -1,12 +1,21 @@
 import {
   DEFAULT_ECN_COST_PROFILE,
+  EXPERIMENT_001_STRATEGY_ID,
   createControlledOptimizationSuite,
   createExperiment001OptDLiquiditySweepVariant,
   createExperiment001StrictVariant,
   createInitialPaperTradingState,
 } from './presets';
+import {
+  createDefaultV0Deployment,
+  createExperiment001ResearchControlVariant,
+  createExperiment002RegimeSelectiveVariant,
+  normalizeDeploymentState,
+} from './strategyManager';
 import { resolveEffectivePromotionStatus } from './validationEngine';
 import type {
+  ActiveStrategyDeploymentRecord,
+  ActiveStrategyHistoryEntry,
   ArchivedBacktestSnapshot,
   ExecutionCostProfile,
   JournalEntry,
@@ -25,33 +34,55 @@ export interface PersistedStrategyLabState {
   journalEntries: JournalEntry[];
   defaultCostProfile: ExecutionCostProfile;
   backtestArchive: ArchivedBacktestSnapshot[];
+  activeDeployment?: ActiveStrategyDeploymentRecord | null;
+  deploymentHistory?: ActiveStrategyHistoryEntry[];
 }
 
 export function buildDefaultStrategyLabState(): PersistedStrategyLabState {
   const [baseline, optA, optB, optC] = createControlledOptimizationSuite();
   const optD = createExperiment001OptDLiquiditySweepVariant();
+  const exp001Ctrl = createExperiment001ResearchControlVariant();
+  const exp002Regime = createExperiment002RegimeSelectiveVariant();
+  const strategies = [
+    baseline,
+    exp001Ctrl,
+    createExperiment001StrictVariant(),
+    optA,
+    optB,
+    optC,
+    optD,
+    exp002Regime,
+  ];
   return {
-    strategies: [baseline, createExperiment001StrictVariant(), optA, optB, optC, optD],
+    strategies,
     paperState: createInitialPaperTradingState(DEFAULT_ECN_COST_PROFILE),
     journalEntries: [],
     defaultCostProfile: { ...DEFAULT_ECN_COST_PROFILE },
     backtestArchive: [],
+    activeDeployment: createDefaultV0Deployment(strategies),
+    deploymentHistory: [],
   };
 }
 
 export function ensureExperimentalOptimizationVariants(
   existing: ReadonlyArray<StrategyVersion>
 ): StrategyVersion[] {
-  const out = [...existing];
+  const out = [...existing].map((st) =>
+    st.id === EXPERIMENT_001_STRATEGY_ID && st.name.startsWith('Experiment 001')
+      ? { ...st, name: 'V0 – Baseline Control (H4 Trend + H1 Sweep + M15 BOS)' }
+      : st
+  );
   const existingIds = new Set(out.map((s) => s.id));
   const [baseline, optA, optB, optC] = createControlledOptimizationSuite();
   const optD = createExperiment001OptDLiquiditySweepVariant();
-  // Preserve original baseline unchanged if present; only restore if completely absent
+  const exp001Ctrl = createExperiment001ResearchControlVariant();
+  const exp002Regime = createExperiment002RegimeSelectiveVariant();
+  // Preserve original V0 baseline unchanged if present; only restore if completely absent
   if (!existingIds.has(baseline.id)) {
     out.unshift(baseline);
     existingIds.add(baseline.id);
   }
-  for (const variant of [optA, optB, optC, optD]) {
+  for (const variant of [exp001Ctrl, optA, optB, optC, optD, exp002Regime]) {
     if (!existingIds.has(variant.id)) {
       out.push(variant);
       existingIds.add(variant.id);
@@ -96,6 +127,11 @@ export function loadStrategyLabStorage(): PersistedStrategyLabState {
     const backtestArchive = Array.isArray(parsed.backtestArchive)
       ? parsed.backtestArchive.slice(0, MAX_ARCHIVED_BACKTEST_SNAPSHOTS)
       : [];
+    const { activeDeployment, deploymentHistory } = normalizeDeploymentState({
+      strategies,
+      activeDeployment: parsed.activeDeployment ?? null,
+      deploymentHistory: parsed.deploymentHistory ?? null,
+    });
 
     return {
       strategies,
@@ -103,6 +139,8 @@ export function loadStrategyLabStorage(): PersistedStrategyLabState {
       journalEntries,
       defaultCostProfile,
       backtestArchive,
+      activeDeployment,
+      deploymentHistory,
     };
   } catch {
     return defaults;
@@ -145,8 +183,13 @@ export function estimateStrategyLabStorageKb(state: PersistedStrategyLabState): 
 }
 
 export function buildStrategyLabBackupJson(state: PersistedStrategyLabState): string {
+  const { activeDeployment, deploymentHistory } = normalizeDeploymentState({
+    strategies: state.strategies,
+    activeDeployment: state.activeDeployment ?? null,
+    deploymentHistory: state.deploymentHistory ?? null,
+  });
   const envelope: StrategyLabBackupEnvelope = {
-    schemaVersion: 2,
+    schemaVersion: 3,
     exportedAtUtc: new Date().toISOString(),
     app: 'XAU4HR_STRATEGY_LAB',
     strategies: state.strategies,
@@ -154,6 +197,8 @@ export function buildStrategyLabBackupJson(state: PersistedStrategyLabState): st
     journalEntries: state.journalEntries,
     defaultCostProfile: state.defaultCostProfile,
     backtestArchive: state.backtestArchive.slice(0, MAX_ARCHIVED_BACKTEST_SNAPSHOTS),
+    activeDeployment,
+    deploymentHistory,
   };
   return JSON.stringify(envelope, null, 2);
 }
@@ -168,12 +213,12 @@ export function parseStrategyLabBackupJson(rawJson: string): {
     if (
       !parsed ||
       parsed.app !== 'XAU4HR_STRATEGY_LAB' ||
-      (parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2)
+      (parsed.schemaVersion !== 1 && parsed.schemaVersion !== 2 && parsed.schemaVersion !== 3)
     ) {
       return {
         ok: false,
         error:
-          'Unrecognized backup file format. Expected a valid XAU4HR Strategy Lab JSON export (schemaVersion 1 or 2).',
+          'Unrecognized backup file format. Expected a valid XAU4HR Strategy Lab JSON export (schemaVersion 1, 2, or 3).',
       };
     }
     if (!Array.isArray(parsed.strategies) || parsed.strategies.length === 0) {
@@ -189,10 +234,19 @@ export function parseStrategyLabBackupJson(rawJson: string): {
       intrabarTieBreak: 'STOP_LOSS_FIRST',
     };
 
+    const strategies = ensureExperimentalOptimizationVariants(
+      parsed.strategies as StrategyVersion[]
+    );
+    const { activeDeployment, deploymentHistory } = normalizeDeploymentState({
+      strategies,
+      activeDeployment: parsed.activeDeployment ?? null,
+      deploymentHistory: parsed.deploymentHistory ?? null,
+    });
+
     return {
       ok: true,
       data: {
-        strategies: parsed.strategies as StrategyVersion[],
+        strategies,
         paperState: parsed.paperState
           ? {
               ...createInitialPaperTradingState(defaultCostProfile),
@@ -209,6 +263,8 @@ export function parseStrategyLabBackupJson(rawJson: string): {
               MAX_ARCHIVED_BACKTEST_SNAPSHOTS
             )
           : [],
+        activeDeployment,
+        deploymentHistory,
       },
     };
   } catch (err) {

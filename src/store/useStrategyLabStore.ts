@@ -39,7 +39,16 @@ import {
   parseStrategyLabBackupJson,
   saveStrategyLabStorage,
 } from '../engine/strategyLab/storage';
+import {
+  evaluateActivationEligibility,
+  executeExplicitStrategyActivation,
+  executeRollbackToPreviousDeployment,
+  normalizeDeploymentState,
+  type ActivationEligibilityResult,
+} from '../engine/strategyLab/strategyManager';
 import type {
+  ActiveStrategyDeploymentRecord,
+  ActiveStrategyHistoryEntry,
   ArchivedBacktestSnapshot,
   BacktestDateRangeRequest,
   BacktestRunResult,
@@ -63,6 +72,7 @@ import { savePersistedSeriesCache, useArgonStore } from './useArgonStore';
 import { validateIncomingCandles } from '../utils/safeData';
 
 export type StrategyLabPrimaryTab =
+  | 'MANAGER'
   | 'BUILDER'
   | 'BACKTEST'
   | 'PAPER'
@@ -90,6 +100,8 @@ interface StrategyLabStoreState {
   analyticsSubView: AnalyticsSubView;
   selectedStrategyId: string;
   strategies: StrategyVersion[];
+  activeDeployment: ActiveStrategyDeploymentRecord;
+  deploymentHistory: ActiveStrategyHistoryEntry[];
   defaultCostProfile: ExecutionCostProfile;
   paperState: PaperTradingState;
   journalEntries: JournalEntry[];
@@ -191,6 +203,19 @@ interface StrategyLabStoreState {
   ) => { ok: boolean; status?: StrategyPromotionStatus; error?: string };
   returnStrategyToResearch: (strategyId: string) => void;
 
+  checkStrategyActivationEligibility: (
+    strategyId: string,
+    confirmed?: boolean
+  ) => ActivationEligibilityResult;
+  activatePromotedStrategy: (
+    strategyId: string,
+    options: { confirmed: boolean; note?: string }
+  ) => { ok: boolean; error?: string; blockReasons?: ReadonlyArray<string> };
+  rollbackActiveStrategy: (options?: {
+    targetDeploymentId?: string;
+    note?: string;
+  }) => { ok: boolean; error?: string };
+
   togglePaperStrategyEnabled: (strategyId: string) => void;
   evaluatePaperTradingNow: () => number;
   closePaperPositionManually: (tradeId: string, closePrice: number) => void;
@@ -213,6 +238,11 @@ interface StrategyLabStoreState {
 }
 
 const initialPersisted = loadStrategyLabStorage();
+const initialNormalizedDeploy = normalizeDeploymentState({
+  strategies: initialPersisted.strategies,
+  activeDeployment: initialPersisted.activeDeployment ?? null,
+  deploymentHistory: initialPersisted.deploymentHistory ?? null,
+});
 
 function persistSnapshot(
   get: () => StrategyLabStoreState,
@@ -225,6 +255,8 @@ function persistSnapshot(
     journalEntries: s.journalEntries,
     defaultCostProfile: s.defaultCostProfile,
     backtestArchive: s.backtestArchive,
+    activeDeployment: s.activeDeployment,
+    deploymentHistory: s.deploymentHistory,
   };
   const res = saveStrategyLabStorage(payload);
   set({
@@ -234,11 +266,13 @@ function persistSnapshot(
 }
 
 export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => ({
-  activeTab: 'BUILDER',
+  activeTab: 'MANAGER',
   backtestSubView: 'REPLAY',
   analyticsSubView: 'OVERVIEW',
   selectedStrategyId: initialPersisted.strategies[0]?.id ?? 'strat_exp_001_v1_0',
   strategies: initialPersisted.strategies,
+  activeDeployment: initialNormalizedDeploy.activeDeployment,
+  deploymentHistory: initialNormalizedDeploy.deploymentHistory,
   defaultCostProfile: initialPersisted.defaultCostProfile,
   paperState: initialPersisted.paperState,
   journalEntries: initialPersisted.journalEntries,
@@ -369,18 +403,27 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
   },
 
   deleteStrategyVersion: (id) => {
-    const current = get().strategies;
+    const s = get();
+    const current = s.strategies;
     if (current.length <= 1) return;
-    const target = current.find((s) => s.id === id);
+    const target = current.find((st) => st.id === id);
     if (!target || target.isPreset) return;
+    if (s.activeDeployment?.strategyId === id) {
+      useArgonStore.getState().pushToast({
+        title: 'Cannot Delete Active Strategy',
+        message: `"${target.name}" is currently deployed as the active Paper Desk & Dashboard strategy. Roll back before deleting.`,
+        variant: 'warning',
+      });
+      return;
+    }
 
-    const remaining = current.filter((s) => s.id !== id);
-    set((s) => ({
+    const remaining = current.filter((st) => st.id !== id);
+    set((prev) => ({
       strategies: remaining,
-      selectedStrategyId: s.selectedStrategyId === id ? remaining[0].id : s.selectedStrategyId,
+      selectedStrategyId: prev.selectedStrategyId === id ? remaining[0].id : prev.selectedStrategyId,
       paperState: {
-        ...s.paperState,
-        enabledStrategyIds: s.paperState.enabledStrategyIds.filter((sid) => sid !== id),
+        ...prev.paperState,
+        enabledStrategyIds: prev.paperState.enabledStrategyIds.filter((sid) => sid !== id),
       },
     }));
     persistSnapshot(get, set);
@@ -390,12 +433,21 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
     const defaults = buildDefaultStrategyLabState();
     const preset = createExperiment001Preset();
     const defaultIds = new Set(defaults.strategies.map((d) => d.id));
-    const others = get().strategies.filter((s) => !defaultIds.has(s.id));
+    const others = get().strategies.filter((st) => !defaultIds.has(st.id));
+    const nextStrategies = [...defaults.strategies, ...others];
+    const normalizedDeploy = normalizeDeploymentState({
+      strategies: nextStrategies,
+      activeDeployment: get().activeDeployment ?? defaults.activeDeployment ?? null,
+      deploymentHistory: get().deploymentHistory ?? [],
+    });
     set({
-      strategies: [...defaults.strategies, ...others],
+      strategies: nextStrategies,
       selectedStrategyId: preset.id,
+      activeDeployment: normalizedDeploy.activeDeployment,
+      deploymentHistory: normalizedDeploy.deploymentHistory,
     });
     persistSnapshot(get, set);
+    useArgonStore.getState().syncActiveStrategyDeployment(normalizedDeploy.activeDeployment, true);
   },
 
   ensureControlledOptimizationSuite: () => {
@@ -1017,6 +1069,16 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
     const s = get();
     const strategy = s.strategies.find((st) => st.id === strategyId);
     if (!strategy) return { ok: false, error: 'Strategy version not found.' };
+    if (s.activeDeployment?.strategyId === strategyId) {
+      const msg =
+        'Cannot reject the currently Active Deployed Strategy. Roll back to V0 or another approved version first.';
+      useArgonStore.getState().pushToast({
+        title: 'Action Blocked',
+        message: msg,
+        variant: 'warning',
+      });
+      return { ok: false, error: msg };
+    }
 
     const evalRes = evaluatePromotionTransition({
       strategy,
@@ -1129,7 +1191,11 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
     const s = get();
     const strategy = s.strategies.find((st) => st.id === strategyId);
     if (!strategy) return;
-    if (strategy.id === EXPERIMENT_001_STRATEGY_ID || strategy.optimizationRole === 'BASELINE') {
+    if (
+      strategy.id === EXPERIMENT_001_STRATEGY_ID ||
+      strategy.optimizationRole === 'BASELINE' ||
+      s.activeDeployment?.strategyId === strategyId
+    ) {
       return;
     }
     const evalRes = evaluatePromotionTransition({
@@ -1154,6 +1220,180 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
       },
     }));
     persistSnapshot(get, set);
+  },
+
+  checkStrategyActivationEligibility: (strategyId, confirmed = true) => {
+    const s = get();
+    const strategy = s.strategies.find((st) => st.id === strategyId);
+    if (!strategy) {
+      return {
+        eligible: false,
+        blockReasons: ['Strategy version not found.'],
+        warnings: [],
+      };
+    }
+    const latestRow =
+      s.lastComparisonReport?.rows.find((r) => r.strategy.id === strategyId) ??
+      s.lastOptimizationReport?.candidates.find((c) => c.comparisonRow.strategy.id === strategyId)
+        ?.comparisonRow ??
+      (s.lastOptimizationReport?.baselineRow.strategy.id === strategyId
+        ? s.lastOptimizationReport.baselineRow
+        : null);
+    const closedForStrat = s.paperState.closedTrades.filter((t) => t.strategyId === strategyId);
+    const paperNetR = closedForStrat.reduce((acc, t) => acc + (t.netR ?? 0), 0);
+    const paperWinsR = closedForStrat
+      .filter((t) => (t.netR ?? 0) > 0)
+      .reduce((acc, t) => acc + (t.netR ?? 0), 0);
+    const paperLossAbsR = closedForStrat
+      .filter((t) => (t.netR ?? 0) < 0)
+      .reduce((acc, t) => acc + Math.abs(t.netR ?? 0), 0);
+    const paperMetrics = {
+      closedCount: closedForStrat.length,
+      expectancyR: closedForStrat.length > 0 ? paperNetR / closedForStrat.length : null,
+      profitFactor:
+        closedForStrat.length === 0
+          ? null
+          : paperLossAbsR > 0
+            ? paperWinsR / paperLossAbsR
+            : paperWinsR > 0
+              ? 99.99
+              : 0,
+    };
+    return evaluateActivationEligibility({
+      strategy,
+      activeDeployment: s.activeDeployment,
+      comparisonRow: latestRow,
+      paperMetrics,
+      isExplicitUserConfirmation: confirmed,
+    });
+  },
+
+  activatePromotedStrategy: (strategyId, options) => {
+    const s = get();
+    if (!options?.confirmed) {
+      const msg = 'Explicit manual confirmation is required to activate any strategy.';
+      useArgonStore.getState().pushToast({
+        title: 'Activation Confirmation Required',
+        message: msg,
+        variant: 'warning',
+      });
+      return { ok: false, error: msg, blockReasons: [msg] };
+    }
+    const strategy = s.strategies.find((st) => st.id === strategyId);
+    if (!strategy) {
+      return { ok: false, error: 'Strategy version not found.', blockReasons: ['Strategy version not found.'] };
+    }
+    const latestRow =
+      s.lastComparisonReport?.rows.find((r) => r.strategy.id === strategyId) ??
+      s.lastOptimizationReport?.candidates.find((c) => c.comparisonRow.strategy.id === strategyId)
+        ?.comparisonRow ??
+      (s.lastOptimizationReport?.baselineRow.strategy.id === strategyId
+        ? s.lastOptimizationReport.baselineRow
+        : null);
+    const closedForStrat = s.paperState.closedTrades.filter((t) => t.strategyId === strategyId);
+    const paperNetR = closedForStrat.reduce((acc, t) => acc + (t.netR ?? 0), 0);
+    const paperWinsR = closedForStrat
+      .filter((t) => (t.netR ?? 0) > 0)
+      .reduce((acc, t) => acc + (t.netR ?? 0), 0);
+    const paperLossAbsR = closedForStrat
+      .filter((t) => (t.netR ?? 0) < 0)
+      .reduce((acc, t) => acc + Math.abs(t.netR ?? 0), 0);
+    const paperMetrics = {
+      closedCount: closedForStrat.length,
+      expectancyR: closedForStrat.length > 0 ? paperNetR / closedForStrat.length : null,
+      profitFactor:
+        closedForStrat.length === 0
+          ? null
+          : paperLossAbsR > 0
+            ? paperWinsR / paperLossAbsR
+            : paperWinsR > 0
+              ? 99.99
+              : 0,
+    };
+
+    const res = executeExplicitStrategyActivation({
+      strategy,
+      currentActive: s.activeDeployment,
+      deploymentHistory: s.deploymentHistory,
+      comparisonRow: latestRow,
+      paperMetrics,
+      activationNote: options.note,
+    });
+    if (!res.ok) {
+      useArgonStore.getState().pushToast({
+        title: 'Activation Blocked by Governance Gate',
+        message: res.error,
+        variant: 'error',
+      });
+      return { ok: false, error: res.error, blockReasons: res.blockReasons };
+    }
+
+    set((prev) => ({
+      activeDeployment: res.nextActiveDeployment,
+      deploymentHistory: res.nextDeploymentHistory,
+      paperState: {
+        ...prev.paperState,
+        enabledStrategyIds: res.nextEnabledStrategyIds,
+      },
+      strategies: prev.strategies.map((st) =>
+        st.id === strategyId
+          ? {
+              ...st,
+              status: 'PAPER_TESTING',
+              updatedAtUtc: res.nextActiveDeployment.activatedAtUtc,
+            }
+          : st
+      ),
+    }));
+    persistSnapshot(get, set);
+    useArgonStore.getState().syncActiveStrategyDeployment(res.nextActiveDeployment, true);
+    useArgonStore.getState().pushToast({
+      title: 'Active Strategy Promoted & Deployed',
+      message: `${res.nextActiveDeployment.strategyName} (${res.nextActiveDeployment.strategyVersion}) is now active across Paper Desk and Dashboard Intelligence. Previous version archived for rollback.`,
+      variant: 'success',
+    });
+    return { ok: true };
+  },
+
+  rollbackActiveStrategy: (options) => {
+    const s = get();
+    const res = executeRollbackToPreviousDeployment({
+      currentActive: s.activeDeployment,
+      deploymentHistory: s.deploymentHistory,
+      strategies: s.strategies,
+      targetDeploymentId: options?.targetDeploymentId,
+      rollbackNote: options?.note,
+    });
+    if (!res.ok) {
+      useArgonStore.getState().pushToast({
+        title: 'Rollback Unavailable',
+        message: res.error,
+        variant: 'warning',
+      });
+      return { ok: false, error: res.error };
+    }
+
+    set((prev) => ({
+      activeDeployment: res.restoredDeployment,
+      deploymentHistory: res.nextDeploymentHistory,
+      paperState: {
+        ...prev.paperState,
+        enabledStrategyIds: res.nextEnabledStrategyIds,
+      },
+      strategies: res.restoredStrategyRecord
+        ? prev.strategies.map((st) =>
+            st.id === res.restoredStrategyRecord!.id ? res.restoredStrategyRecord! : st
+          )
+        : prev.strategies,
+    }));
+    persistSnapshot(get, set);
+    useArgonStore.getState().syncActiveStrategyDeployment(res.restoredDeployment, true);
+    useArgonStore.getState().pushToast({
+      title: 'Strategy Rolled Back',
+      message: `Restored "${res.restoredDeployment.strategyName}" (${res.restoredDeployment.strategyVersion}) across Paper Desk and Dashboard Intelligence.`,
+      variant: 'info',
+    });
+    return { ok: true };
   },
 
   togglePaperStrategyEnabled: (strategyId) => {
@@ -1205,6 +1445,7 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
   },
 
   evaluatePaperTradingNow: () => {
+    const s = get();
     const argon = useArgonStore.getState();
     const newsRisk = argon.xauAnalysisReport?.intelligence?.tradeSetup?.newsRisk;
     const highImpactNewsActive = Boolean(
@@ -1214,9 +1455,22 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
     const highImpactNewsHeadline =
       newsRisk?.vetoReason ?? newsRisk?.breakingNews?.[0]?.title ?? null;
 
+    // Ensure Paper Desk executes using the frozen deployed rules snapshot for the active strategy
+    const activeDep = s.activeDeployment;
+    const effectiveStrategies = s.strategies.map((st) =>
+      st.id === activeDep.strategyId
+        ? {
+            ...st,
+            name: activeDep.strategyName,
+            version: activeDep.strategyVersion,
+            rules: activeDep.rulesSnapshot,
+          }
+        : st
+    );
+
     const { nextState, eventsCount } = stepPaperTradingForwardTest({
-      paperState: get().paperState,
-      strategies: get().strategies,
+      paperState: s.paperState,
+      strategies: effectiveStrategies,
       seriesCache: argon.seriesCache ?? {},
       highImpactNewsActive,
       highImpactNewsHeadline,
@@ -1399,6 +1653,8 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
       journalEntries: s.journalEntries,
       defaultCostProfile: s.defaultCostProfile,
       backtestArchive: s.backtestArchive,
+      activeDeployment: s.activeDeployment,
+      deploymentHistory: s.deploymentHistory,
     });
   },
 
@@ -1411,9 +1667,16 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
       ...st,
       promotionStatus: resolveEffectivePromotionStatus(st, parsed.data!.paperState.enabledStrategyIds),
     }));
+    const normalizedDeploy = normalizeDeploymentState({
+      strategies: normalizedStrategies,
+      activeDeployment: parsed.data.activeDeployment ?? null,
+      deploymentHistory: parsed.data.deploymentHistory ?? null,
+    });
     set({
       strategies: normalizedStrategies,
       selectedStrategyId: normalizedStrategies[0]?.id ?? 'strat_exp_001_v1_0',
+      activeDeployment: normalizedDeploy.activeDeployment,
+      deploymentHistory: normalizedDeploy.deploymentHistory,
       paperState: parsed.data.paperState,
       journalEntries: parsed.data.journalEntries,
       defaultCostProfile: parsed.data.defaultCostProfile,
@@ -1424,6 +1687,7 @@ export const useStrategyLabStore = create<StrategyLabStoreState>((set, get) => (
       lastOptimizationReport: null,
     });
     persistSnapshot(get, set);
+    useArgonStore.getState().syncActiveStrategyDeployment(normalizedDeploy.activeDeployment, true);
     useArgonStore.getState().pushToast({
       title: 'Strategy Lab Backup Restored',
       message: `Imported ${parsed.data.strategies.length} version(s), ${parsed.data.backtestArchive.length} backtest snapshot(s), and ${parsed.data.journalEntries.length} journal entry(ies).`,

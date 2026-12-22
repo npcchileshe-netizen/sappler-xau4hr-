@@ -39,8 +39,10 @@ import {
 } from './intelligence/supportResistanceEngine';
 import { evaluateTradeSetup } from './intelligence/tradeSetupEngine';
 import { buildPart6TradingScenarios } from './intelligence/tradingScenariosEngine';
+import { formatStrategyRulesParameterList } from './strategyLab/strategyManager';
 import {
   ANALYTICAL_PARAMETER_VERSION,
+  type ActiveStrategyRuntimeInfo,
   type AnalysisContextMeta,
   type BrokerSpecificationProfile,
   type IntelligenceEngineMode,
@@ -356,6 +358,7 @@ export interface XauAnalysisInput {
   analysisContext?: AnalysisContextMeta;
   engineMode?: IntelligenceEngineMode;
   marketSnapshot?: MarketSnapshotReport;
+  activeStrategy?: import('./strategyLab/types').ActiveStrategyDeploymentRecord | null;
 }
 
 export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAnalysisReport {
@@ -460,13 +463,18 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
   const atrH1 = Math.max(rawAtrH1, atrH4 * 0.45);
   const atrM15 = Math.max(rawAtrM15, atrH1 * 0.45);
 
+  const activeStrategy = input.activeStrategy ?? null;
+  const activeRules = activeStrategy?.rulesSnapshot ?? null;
+  const fastEmaPeriod = activeRules?.emaFastPeriod ?? 20;
+  const slowEmaPeriod = activeRules?.emaSlowPeriod ?? 50;
+
   // EMAs on Primary Timeframe & H1 (guarded for SMA-seeded NaN warm-up indices)
   const primaryCloses = primaryCandles.map((c) => c.close);
   const h1Closes = h1Candles.map((c) => c.close);
-  const ema20H4Arr = primaryCloses.length > 0 ? calculateEMA(primaryCloses, 20) : [price];
-  const ema50H4Arr = primaryCloses.length > 0 ? calculateEMA(primaryCloses, 50) : [price];
-  const ema20H1Arr = h1Closes.length > 0 ? calculateEMA(h1Closes, 20) : [price];
-  const ema50H1Arr = h1Closes.length > 0 ? calculateEMA(h1Closes, 50) : [price];
+  const ema20H4Arr = primaryCloses.length > 0 ? calculateEMA(primaryCloses, fastEmaPeriod) : [price];
+  const ema50H4Arr = primaryCloses.length > 0 ? calculateEMA(primaryCloses, slowEmaPeriod) : [price];
+  const ema20H1Arr = h1Closes.length > 0 ? calculateEMA(h1Closes, fastEmaPeriod) : [price];
+  const ema50H1Arr = h1Closes.length > 0 ? calculateEMA(h1Closes, slowEmaPeriod) : [price];
 
   const ema20H4 = lastFinite(ema20H4Arr, price);
   const ema50H4 = lastFinite(ema50H4Arr, price);
@@ -707,8 +715,8 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
     dataReliable: isDataReliable,
     dataFreshnessLabel: `${connectionState.status} (${connectionState.lastUpdatedUtc ?? 'UTC'})`,
     atr14: ir.atr14.value ?? atrH4,
-    ema20: ir.ema20.value ?? ema20H4,
-    ema50: ir.ema50.value ?? ema50H4,
+    ema20: activeRules ? ema20H4 : (ir.ema20.value ?? ema20H4),
+    ema50: activeRules ? ema50H4 : (ir.ema50.value ?? ema50H4),
     indicatorReadiness,
     marketStructure,
     supportResistance,
@@ -722,6 +730,7 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
     recentCandles: primaryCandles.slice(-6),
     h1Candles: h1Candles.slice(-60),
     m15Candles: m15Candles.slice(-60),
+    activeStrategy,
   });
 
   // Legacy fallback (also evaluated for Shadow Comparison & Rollback)
@@ -1687,8 +1696,8 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
       (isDataReliable ? connectionState.status : 'STALE DATA'),
     atrH4: ir.atr14.value ?? atrH4,
     atrM15,
-    ema20: ir.ema20.value ?? ema20H4,
-    ema50: ir.ema50.value ?? ema50H4,
+    ema20: activeRules ? ema20H4 : (ir.ema20.value ?? ema20H4),
+    ema50: activeRules ? ema50H4 : (ir.ema50.value ?? ema50H4),
     marketStructure,
     supportResistance,
     liquidity,
@@ -1703,7 +1712,33 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
     brokerSpec: input.brokerSpec,
     openTrades: input.openTrades,
     newsItems: news,
+    activeStrategy,
   });
+
+  const activeStrategyInfo: ActiveStrategyRuntimeInfo | undefined = activeStrategy
+    ? Object.freeze({
+        deploymentId: activeStrategy.deploymentId,
+        strategyId: activeStrategy.strategyId,
+        strategyName: activeStrategy.strategyName,
+        strategyVersion: activeStrategy.strategyVersion,
+        activatedAtUtc: activeStrategy.activatedAtUtc,
+        isDefaultV0Control: activeStrategy.isDefaultV0Control,
+        minRiskReward: activeStrategy.rulesSnapshot.minRiskReward,
+        targetRMultiple: activeStrategy.rulesSnapshot.targetRMultiple,
+        emaFastPeriod: activeStrategy.rulesSnapshot.emaFastPeriod,
+        emaSlowPeriod: activeStrategy.rulesSnapshot.emaSlowPeriod,
+        emaEnforcement: activeStrategy.rulesSnapshot.emaEnforcement,
+        stopLossAtrBuffer: activeStrategy.rulesSnapshot.stopLossAtrBuffer,
+        liquiditySweepMode: activeStrategy.rulesSnapshot.liquiditySweepMode,
+        entryConfirmation: activeStrategy.rulesSnapshot.entryConfirmation,
+        srMode: activeStrategy.rulesSnapshot.srMode,
+        srProximityAtr: activeStrategy.rulesSnapshot.srProximityAtr,
+        newsRestriction: activeStrategy.rulesSnapshot.newsRestriction,
+        parameterSummary: formatStrategyRulesParameterList(activeStrategy.rulesSnapshot)
+          .map((p) => `${p.label}: ${p.value}`)
+          .join(' | '),
+      })
+    : undefined;
 
   const intelligence: Phase3IntelligenceSnapshot = {
     parameterVersion: ANALYTICAL_PARAMETER_VERSION,
@@ -1720,6 +1755,7 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
       manualLevelsVersion,
       newsDataVersion,
     },
+    activeStrategy: activeStrategyInfo,
     marketStructure,
     supportResistance,
     liquidity,

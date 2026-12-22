@@ -10,6 +10,7 @@ import type {
 import {
   calculateOpenTradesExposure,
   calculateVerifiedPositionSize,
+  computeSharedRiskReward,
   formatRawPrice,
   getDefaultBrokerSpec,
 } from '../calculations';
@@ -20,12 +21,15 @@ import type {
   BreakoutRetestClassification,
   BrokerSpecificationProfile,
   DirectionalSetupScenario,
+  EntryEligibilityStatus,
   LiquidityAnalysis,
   MarketStructureAnalysis,
   MtfSingleFrameSummary,
   MultiTimeframeAnalysis,
+  Part6DataFreshnessAudit,
   Part6DirectionalScenario,
   Part6EconomicNewsFilter,
+  Part6EntryEligibility,
   Part6FinalConclusion,
   Part6ScenarioComparisonRow,
   Part6TradingScenariosReport,
@@ -36,8 +40,10 @@ import type {
   ScenarioLifecycleStatus,
   ScenarioPositionCalculation,
   SupportResistanceAnalysis,
+  TimeframeFreshnessCheck,
   TradeSetupEvaluation,
 } from './types';
+import type { ActiveStrategyDeploymentRecord } from '../strategyLab/types';
 
 export interface BuildPart6ScenariosInput {
   readonly symbol: string;
@@ -48,6 +54,7 @@ export interface BuildPart6ScenariosInput {
   readonly dataReliable: boolean;
   readonly dataFreshnessLabel: string;
   readonly operationalLabel?: string;
+  readonly referenceTimeMs?: number;
   readonly atrH4: number;
   readonly atrM15?: number;
   readonly ema20: number;
@@ -68,6 +75,7 @@ export interface BuildPart6ScenariosInput {
     Pick<TradeRecord, 'symbol' | 'entryPrice' | 'stopLoss' | 'lotSize' | 'status'>
   >;
   readonly newsItems?: ReadonlyArray<EconomicNews>;
+  readonly activeStrategy?: ActiveStrategyDeploymentRecord | null;
 }
 
 const IMMINENT_NEWS_REGEX = /\b(today|now|imminent|in \d+ min|minutes?|breaking|flash|emergency|surprise|halts?|missile|war|shock)\b/i;
@@ -512,13 +520,18 @@ function buildScenarioPositionCalc(params: {
     existingOpenRiskUsd: exposure.totalOpenRiskUsd,
   });
 
-  const rr3 =
-    tp3 !== null && calc.slDistancePrice > 1e-6
-      ? Number((Math.abs(tp3 - entryPrice) / calc.slDistancePrice).toFixed(2))
-      : null;
+  const sharedRr = computeSharedRiskReward({
+    direction,
+    executableEntryPrice: entryPrice,
+    stopLoss,
+    tp1,
+    tp2,
+    tp3,
+    decimalPlaces: dp,
+  });
 
   const potentialProfitTp3 =
-    calc.isCalculable && rr3 !== null && calc.valuePerPointPerLot > 0
+    calc.isCalculable && sharedRr.rr3 !== null && calc.valuePerPointPerLot > 0
       ? Number((calc.roundedLotSize * Math.abs(tp3! - entryPrice) * calc.valuePerPointPerLot).toFixed(2))
       : null;
 
@@ -528,8 +541,11 @@ function buildScenarioPositionCalc(params: {
     calc.minLotExceedsRisk ||
     !calc.isCalculable;
 
-  const warning =
-    calc.riskLimitWarning ?? calc.unverifiedWarning ?? null;
+  const estimatedSizingOnly = !calc.isBrokerVerified;
+  const approvedTradeSizeLots =
+    calc.isBrokerVerified && !exceedsRiskLimit && calc.isCalculable ? calc.roundedLotSize : null;
+
+  const warning = calc.riskLimitWarning ?? calc.unverifiedWarning ?? null;
 
   return Object.freeze({
     isCalculable: calc.isCalculable,
@@ -537,11 +553,14 @@ function buildScenarioPositionCalc(params: {
     safetyStatusLabel: calc.safetyStatusLabel,
     brokerLabel: resolvedSpec.brokerLabel,
     isBrokerVerified: calc.isBrokerVerified,
+    estimatedSizingOnly,
+    requiresBrokerConfirmation: !calc.isBrokerVerified,
+    approvedTradeSizeLots,
     accountCurrency: resolvedSpec.accountCurrency || 'USD',
     accountBalance: safeSettings.accountBalance,
     riskPercent: safeSettings.riskPercent,
     maxDailyDrawdownPercent: safeSettings.maxDailyDrawdownPercent,
-    stopLossDistancePrice: Number(calc.slDistancePrice.toFixed(dp)),
+    stopLossDistancePrice: Number(sharedRr.riskDistancePrice.toFixed(dp)),
     stopLossDistancePips: calc.slPips,
     monetaryRisk: calc.monetaryRisk,
     actualRiskAtRoundedLot: calc.actualRiskAtRoundedLot,
@@ -550,12 +569,549 @@ function buildScenarioPositionCalc(params: {
     potentialProfitTp1: calc.rewardTp1Usd,
     potentialProfitTp2: calc.rewardTp2Usd,
     potentialProfitTp3,
-    riskRewardTp1: calc.rr1,
-    riskRewardTp2: calc.rr2,
-    riskRewardTp3: rr3,
+    riskRewardTp1: sharedRr.rr1,
+    riskRewardTp2: sharedRr.rr2,
+    riskRewardTp3: sharedRr.rr3,
+    rrCalculationBasis: sharedRr.calculationFormula,
     exceedsRiskLimit,
     existingOpenPositionsCount: calc.existingOpenPositionsCount,
     combinedRiskPercent: calc.combinedRiskPercent,
+    warning,
+  });
+}
+
+function validateStopLossAndInvalidation(params: {
+  direction: 'BUY' | 'SELL';
+  decimalPlaces: number;
+  executableEntry: number;
+  entryZoneMin: number;
+  entryZoneMax: number;
+  rawStopLoss: number;
+  rawInvalidationLevel: number;
+  protectedSwingLevel: number | null;
+  safeAtrH4: number;
+}): {
+  readonly price: number;
+  readonly invalidationLevel: number;
+  readonly protectedSwingLevel: number | null;
+  readonly atrBufferPrice: number;
+  readonly calculationFormula: string;
+  readonly distancePrice: number;
+  readonly distanceAtr: number;
+  readonly excessiveDistance: boolean;
+  readonly isConsistent: boolean;
+  readonly validationError: string | null;
+} {
+  const {
+    direction,
+    decimalPlaces: dp,
+    executableEntry,
+    entryZoneMin,
+    entryZoneMax,
+    rawStopLoss,
+    rawInvalidationLevel,
+    protectedSwingLevel,
+    safeAtrH4,
+  } = params;
+  const isBuy = direction === 'BUY';
+  const scale = Math.pow(10, Math.max(0, Math.min(6, dp)));
+  const roundDp = (v: number) => Math.round(v * scale) / scale;
+
+  const validNumbers =
+    Number.isFinite(executableEntry) &&
+    Number.isFinite(rawStopLoss) &&
+    Number.isFinite(rawInvalidationLevel) &&
+    executableEntry > 0 &&
+    rawStopLoss > 0 &&
+    rawInvalidationLevel > 0;
+
+  let isConsistent = validNumbers;
+  let validationError: string | null = null;
+
+  if (!validNumbers) {
+    validationError = 'Invalid or missing numeric Entry / Invalidation / Stop Loss values.';
+  } else if (isBuy) {
+    if (!(rawStopLoss < executableEntry)) {
+      isConsistent = false;
+      validationError = `Invalid BUY Stop Loss (${formatRawPrice(rawStopLoss, dp)}): must sit strictly below executable entry (${formatRawPrice(executableEntry, dp)}).`;
+    } else if (!(rawInvalidationLevel < executableEntry)) {
+      isConsistent = false;
+      validationError = `Invalid BUY Invalidation (${formatRawPrice(rawInvalidationLevel, dp)}): must sit below executable entry (${formatRawPrice(executableEntry, dp)}).`;
+    } else if (!(rawStopLoss < rawInvalidationLevel)) {
+      isConsistent = false;
+      validationError = `Contradictory BUY Stop Loss (${formatRawPrice(rawStopLoss, dp)}): stop must sit BELOW stated invalidation (${formatRawPrice(rawInvalidationLevel, dp)}) with an ATR wick buffer, never inside invalidation.`;
+    } else if (
+      protectedSwingLevel !== null &&
+      protectedSwingLevel < entryZoneMin &&
+      rawStopLoss >= protectedSwingLevel
+    ) {
+      isConsistent = false;
+      validationError = `BUY Stop Loss (${formatRawPrice(rawStopLoss, dp)}) sits at or above protected swing low (${formatRawPrice(protectedSwingLevel, dp)}), violating structural protection.`;
+    }
+  } else {
+    if (!(rawStopLoss > executableEntry)) {
+      isConsistent = false;
+      validationError = `Invalid SELL Stop Loss (${formatRawPrice(rawStopLoss, dp)}): must sit strictly above executable entry (${formatRawPrice(executableEntry, dp)}).`;
+    } else if (!(rawInvalidationLevel > executableEntry)) {
+      isConsistent = false;
+      validationError = `Invalid SELL Invalidation (${formatRawPrice(rawInvalidationLevel, dp)}): must sit above executable entry (${formatRawPrice(executableEntry, dp)}).`;
+    } else if (!(rawStopLoss > rawInvalidationLevel)) {
+      isConsistent = false;
+      validationError = `Contradictory SELL Stop Loss (${formatRawPrice(rawStopLoss, dp)}): stop must sit ABOVE stated invalidation (${formatRawPrice(rawInvalidationLevel, dp)}) with an ATR wick buffer, never inside invalidation.`;
+    } else if (
+      protectedSwingLevel !== null &&
+      protectedSwingLevel > entryZoneMax &&
+      rawStopLoss <= protectedSwingLevel
+    ) {
+      isConsistent = false;
+      validationError = `SELL Stop Loss (${formatRawPrice(rawStopLoss, dp)}) sits at or below protected swing high (${formatRawPrice(protectedSwingLevel, dp)}), violating structural protection.`;
+    }
+  }
+
+  const atrBufferPrice = roundDp(Math.abs(rawStopLoss - rawInvalidationLevel));
+  const bufferAtrMult = Number((atrBufferPrice / safeAtrH4).toFixed(2));
+  const distancePrice = roundDp(Math.abs(rawStopLoss - executableEntry));
+  const distanceAtr = Number((distancePrice / safeAtrH4).toFixed(2));
+  const excessiveDistance = distancePrice > safeAtrH4 * 2.5;
+
+  const swingText =
+    protectedSwingLevel !== null
+      ? `Protected ${isBuy ? 'Swing Low' : 'Swing High'} ${formatRawPrice(protectedSwingLevel, dp)} -> `
+      : '';
+  const calculationFormula = isConsistent
+    ? `${swingText}Invalidation ${formatRawPrice(rawInvalidationLevel, dp)} ${isBuy ? '−' : '+'} ${formatRawPrice(atrBufferPrice, dp)} buffer (${bufferAtrMult.toFixed(2)}× H4 ATR) = ${formatRawPrice(rawStopLoss, dp)} (${distanceAtr.toFixed(2)}× ATR total SL distance)`
+    : validationError ?? 'Inconsistent stop-loss placement rejected.';
+
+  return Object.freeze({
+    price: rawStopLoss,
+    invalidationLevel: rawInvalidationLevel,
+    protectedSwingLevel,
+    atrBufferPrice,
+    calculationFormula,
+    distancePrice,
+    distanceAtr,
+    excessiveDistance,
+    isConsistent,
+    validationError,
+  });
+}
+
+function evaluateEntryEligibility(params: {
+  direction: 'BUY' | 'SELL';
+  decimalPlaces: number;
+  currentPrice: number;
+  entryZoneMin: number;
+  entryZoneMax: number;
+  invalidationLevel: number;
+  tp1: number;
+  stopConsistent: boolean;
+  geometryValid: boolean;
+  breakoutRetest: BreakoutRetestAnalysis;
+  recentCandles?: ReadonlyArray<CandleStick>;
+  safeAtrH4: number;
+  safeAtrM15: number;
+}): Part6EntryEligibility {
+  const {
+    direction,
+    decimalPlaces: dp,
+    currentPrice,
+    entryZoneMin,
+    entryZoneMax,
+    invalidationLevel,
+    tp1,
+    stopConsistent,
+    geometryValid,
+    breakoutRetest,
+    recentCandles,
+    safeAtrH4,
+    safeAtrM15,
+  } = params;
+  const isBuy = direction === 'BUY';
+
+  const breached = isBuy
+    ? currentPrice <= invalidationLevel
+    : currentPrice >= invalidationLevel;
+  const insideZone = currentPrice >= entryZoneMin && currentPrice <= entryZoneMax;
+  const distFromZonePrice = insideZone
+    ? 0
+    : Number(
+        Math.min(Math.abs(currentPrice - entryZoneMin), Math.abs(currentPrice - entryZoneMax)).toFixed(dp)
+      );
+  const distFromZoneAtr = Number((distFromZonePrice / safeAtrH4).toFixed(2));
+
+  if (breached || !stopConsistent || !geometryValid) {
+    const label = !stopConsistent ? 'Setup Rejected (Invalid SL)' : 'Setup Invalidated';
+    const explanation = breached
+      ? `Spot (${formatRawPrice(currentPrice, dp)}) breached structural invalidation (${formatRawPrice(invalidationLevel, dp)}).`
+      : 'Stop-loss placement or directional trade geometry is inconsistent with stated invalidation.';
+    return Object.freeze({
+      status: 'SETUP_INVALIDATED' as EntryEligibilityStatus,
+      label,
+      isImmediatelyExecutable: false,
+      currentPrice,
+      distanceFromZonePrice: distFromZonePrice,
+      distanceFromZoneAtr: distFromZoneAtr,
+      explanation,
+      requiredAction: 'Wait for new swing structure to establish a valid setup.',
+    });
+  }
+
+  if (insideZone) {
+    if (
+      breakoutRetest.classification === 'FAILED_RETEST' ||
+      (breakoutRetest.candleCloseBeyond && !breakoutRetest.retestOccurred)
+    ) {
+      return Object.freeze({
+        status: 'RETEST_REQUIRED',
+        label:
+          breakoutRetest.classification === 'FAILED_RETEST'
+            ? 'Retest Failed / Await Defense'
+            : 'Retest Required Before Entry',
+        isImmediatelyExecutable: false,
+        currentPrice,
+        distanceFromZonePrice: 0,
+        distanceFromZoneAtr: 0,
+        explanation: `Spot (${formatRawPrice(currentPrice, dp)}) is inside ${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)}, but breakout retest confirmation is still incomplete or failed.`,
+        requiredAction: `Require a fresh closed M15 candle holding inside/beyond ${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)} before entry.`,
+      });
+    }
+    return Object.freeze({
+      status: 'PRICE_INSIDE_ENTRY_ZONE',
+      label: 'Price Inside Entry Zone',
+      isImmediatelyExecutable: true,
+      currentPrice,
+      distanceFromZonePrice: 0,
+      distanceFromZoneAtr: 0,
+      explanation: `Spot (${formatRawPrice(currentPrice, dp)}) sits inside the proposed entry zone (${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)}); closed trigger confirmation determines execution readiness.`,
+      requiredAction: `Confirm closed M15 reaction inside ${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)} holding ${isBuy ? 'above' : 'below'} ${formatRawPrice(invalidationLevel, dp)}.`,
+    });
+  }
+
+  // Price is strictly OUTSIDE entryZoneMin..entryZoneMax -> NOT immediately executable
+  const closedRecent = closedBarsOf(recentCandles).slice(-14);
+  const tol = Math.max(safeAtrM15 * 0.5, safeAtrH4 * 0.12);
+
+  // Check first if price moved significantly BEYOND entry zone toward target (zone already passed!)
+  const pastTargetSide = isBuy ? currentPrice > entryZoneMax : currentPrice < entryZoneMin;
+  if (pastTargetSide) {
+    const recentBarsAfterMove = closedRecent.slice(-6);
+    const visitedZoneRecently = recentBarsAfterMove.some((b) =>
+      isBuy ? b.low <= entryZoneMax + tol : b.high >= entryZoneMin - tol
+    );
+    const totalRunway = Math.max(Math.abs(tp1 - (isBuy ? entryZoneMax : entryZoneMin)), safeAtrH4);
+    const progressedFraction = Math.abs(currentPrice - (isBuy ? entryZoneMax : entryZoneMin)) / totalRunway;
+
+    if (
+      progressedFraction >= 0.35 ||
+      distFromZoneAtr >= 1.0 ||
+      (visitedZoneRecently && distFromZonePrice > safeAtrM15 * 1.5)
+    ) {
+      return Object.freeze({
+        status: 'ENTRY_ZONE_PASSED',
+        label: 'Entry Zone Already Passed',
+        isImmediatelyExecutable: false,
+        currentPrice,
+        distanceFromZonePrice: distFromZonePrice,
+        distanceFromZoneAtr: distFromZoneAtr,
+        explanation: `Spot (${formatRawPrice(currentPrice, dp)}) has already moved ${formatRawPrice(distFromZonePrice, dp)} (${distFromZoneAtr.toFixed(2)}× ATR) ${isBuy ? 'above BUY' : 'below SELL'} entry zone (${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)}). Chasing outside the zone degrades R:R and risks pullback stop-outs.`,
+        requiredAction: 'Do NOT enter immediately — require a fresh pullback/retest into the entry zone or generate a new setup from current market structure.',
+      });
+    }
+  }
+
+  if (breakoutRetest.candleCloseBeyond && !breakoutRetest.retestOccurred) {
+    return Object.freeze({
+      status: 'RETEST_REQUIRED',
+      label: 'Retest Required (Outside Zone)',
+      isImmediatelyExecutable: false,
+      currentPrice,
+      distanceFromZonePrice: distFromZonePrice,
+      distanceFromZoneAtr: distFromZoneAtr,
+      explanation: `Spot (${formatRawPrice(currentPrice, dp)}) has broken beyond structure (${distFromZonePrice.toFixed(dp)} / ${distFromZoneAtr.toFixed(2)}× ATR outside entry zone ${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)}) without a completed retest.`,
+      requiredAction: 'Do NOT chase breakout — require pullback/retest to broken level or wait for fresh current-structure levels.',
+    });
+  }
+
+  if (pastTargetSide) {
+    return Object.freeze({
+      status: 'ENTRY_ZONE_NOT_REACHED',
+      label: 'Entry Zone Not Yet Reached',
+      isImmediatelyExecutable: false,
+      currentPrice,
+      distanceFromZonePrice: distFromZonePrice,
+      distanceFromZoneAtr: distFromZoneAtr,
+      explanation: `Spot (${formatRawPrice(currentPrice, dp)}) has not pulled back into the ${isBuy ? 'demand BUY' : 'supply SELL'} zone (${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)}) yet (${distFromZoneAtr.toFixed(2)}× ATR away).`,
+      requiredAction: `Wait for price to return into ${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)} and print closed M15 confirmation.`,
+    });
+  }
+
+  // Price is on the defensive/reclaim side between invalidation & zone boundary
+  if ((isBuy && currentPrice < entryZoneMin) || (!isBuy && currentPrice > entryZoneMax)) {
+    return Object.freeze({
+      status: 'RETEST_REQUIRED',
+      label: 'Reclaim / Retest Required',
+      isImmediatelyExecutable: false,
+      currentPrice,
+      distanceFromZonePrice: distFromZonePrice,
+      distanceFromZoneAtr: distFromZoneAtr,
+      explanation: `Spot (${formatRawPrice(currentPrice, dp)}) sits on the defensive side of ${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)} near invalidation (${formatRawPrice(invalidationLevel, dp)}).`,
+      requiredAction: `Wait for price to reclaim ${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)} and hold a closed M15 retest.`,
+    });
+  }
+
+  return Object.freeze({
+    status: 'ENTRY_ZONE_NOT_REACHED',
+    label: 'Entry Zone Not Yet Reached',
+    isImmediatelyExecutable: false,
+    currentPrice,
+    distanceFromZonePrice: distFromZonePrice,
+    distanceFromZoneAtr: distFromZoneAtr,
+    explanation: `Spot (${formatRawPrice(currentPrice, dp)}) sits outside the proposed entry zone (${formatRawPrice(entryZoneMin, dp)}–${formatRawPrice(entryZoneMax, dp)}).`,
+    requiredAction: 'Await price entry into the zone before considering execution.',
+  });
+}
+
+function evaluatePart6DataFreshness(params: {
+  input: BuildPart6ScenariosInput;
+  nowMs: number;
+  marketStructure: MarketStructureAnalysis;
+  multiTimeframe: MultiTimeframeAnalysis;
+  opUpper: string;
+}): Part6DataFreshnessAudit {
+  const { input, nowMs, marketStructure, multiTimeframe, opUpper } = params;
+  const refMs =
+    typeof input.referenceTimeMs === 'number' && Number.isFinite(input.referenceTimeMs)
+      ? input.referenceTimeMs
+      : nowMs;
+
+  const specs: Array<{
+    tf: 'D1' | 'H4' | 'H1' | 'M15';
+    candles: ReadonlyArray<CandleStick> | undefined;
+    stepMs: number;
+    weekdayStaleHours: number;
+    interFrameMaxLagHours: number;
+  }> = [
+    { tf: 'D1', candles: input.d1Candles, stepMs: 86_400_000, weekdayStaleHours: 60, interFrameMaxLagHours: 72 },
+    { tf: 'H4', candles: input.h4Candles, stepMs: 14_400_000, weekdayStaleHours: 10, interFrameMaxLagHours: 8 },
+    { tf: 'H1', candles: input.h1Candles, stepMs: 3_600_000, weekdayStaleHours: 3.5, interFrameMaxLagHours: 3.5 },
+    { tf: 'M15', candles: input.m15Candles, stepMs: 900_000, weekdayStaleHours: 1.5, interFrameMaxLagHours: 1.5 },
+  ];
+
+  const loadedTimes: number[] = [];
+  for (const s of specs) {
+    const arr = Array.isArray(s.candles) ? s.candles : [];
+    const last = arr[arr.length - 1];
+    if (last && Number.isFinite(last.timestamp) && last.timestamp > 0) {
+      loadedTimes.push(last.timestamp);
+    }
+  }
+  const maxLoadedTs = loadedTimes.length > 0 ? Math.max(...loadedTimes) : refMs;
+
+  // Determine whether refMs is during global spot market weekend closure (Fri 22:00 UTC .. Sun 22:00 UTC)
+  const d = new Date(refMs);
+  const utcDay = d.getUTCDay();
+  const utcHour = d.getUTCHours();
+  const isWeekendMarketClosed =
+    utcDay === 6 || (utcDay === 0 && utcHour < 22) || (utcDay === 5 && utcHour >= 22);
+
+  const flags: string[] = [];
+  let hasConflictingTimestamps = false;
+
+  const timeframeChecks: TimeframeFreshnessCheck[] = specs.map((spec) => {
+    const frame = multiTimeframe.frames[spec.tf];
+    const raw = Array.isArray(spec.candles) ? spec.candles : [];
+    const closed = closedBarsOf(raw);
+    const incompleteCount = raw.filter((c) => c && c.isComplete === false).length;
+
+    let missingGapCount = 0;
+    for (let i = 1; i < closed.length; i++) {
+      const diff = closed[i].timestamp - closed[i - 1].timestamp;
+      if (diff > spec.stepMs * 2.5) {
+        // Skip normal ~48-56h weekend closure gaps between Fri & Sun/Mon
+        const prevDay = new Date(closed[i - 1].timestamp).getUTCDay();
+        const currDay = new Date(closed[i].timestamp).getUTCDay();
+        const isNormalWeekendGap = diff <= 62 * 3_600_000 && (prevDay === 5 || prevDay === 6 || currDay === 0 || currDay === 1);
+        if (!isNormalWeekendGap) {
+          missingGapCount += Math.max(1, Math.round(diff / spec.stepMs) - 1);
+        }
+      }
+    }
+
+    const latestClosed = closed[closed.length - 1] ?? null;
+    const latestAny = raw[raw.length - 1] ?? null;
+    const latestClosedUtc = toUtcString(latestClosed);
+    const latestBarUtc = toUtcString(latestAny);
+    const latestTs = latestAny?.timestamp ?? latestClosed?.timestamp ?? null;
+    const ageHours =
+      latestTs !== null && Number.isFinite(latestTs)
+        ? Number((Math.max(0, refMs - latestTs) / 3_600_000).toFixed(1))
+        : null;
+    const lagBehindFastestHours =
+      latestTs !== null && Number.isFinite(latestTs)
+        ? Math.max(0, (maxLoadedTs - latestTs) / 3_600_000)
+        : 0;
+
+    if ((raw.length === 0 && (!frame || frame.status !== 'LOADED')) || frame?.status === 'UNLOADED') {
+      flags.push(`${spec.tf} feed is UNLOADED.`);
+      return Object.freeze({
+        timeframe: spec.tf,
+        status: 'UNLOADED',
+        closedCount: frame?.confirmedCandleCount ?? 0,
+        incompleteCount,
+        missingGapCount,
+        latestClosedUtc,
+        latestBarUtc,
+        ageHours,
+        note: `${spec.tf} candle series not loaded.`,
+      });
+    }
+
+    if (raw.length > 0 && closed.length < 6) {
+      flags.push(`${spec.tf} has insufficient closed candles (${closed.length} closed).`);
+      return Object.freeze({
+        timeframe: spec.tf,
+        status: 'MISSING',
+        closedCount: closed.length,
+        incompleteCount,
+        missingGapCount,
+        latestClosedUtc,
+        latestBarUtc,
+        ageHours,
+        note: `Only ${closed.length} closed ${spec.tf} bars available.`,
+      });
+    }
+
+    const interFrameConflict =
+      raw.length > 0 &&
+      spec.tf !== 'D1' &&
+      lagBehindFastestHours > spec.interFrameMaxLagHours;
+    if (interFrameConflict) {
+      hasConflictingTimestamps = true;
+      flags.push(
+        `Conflicting timestamps: ${spec.tf} latest bar (${latestBarUtc ?? 'n/a'}) lags active intraday feed by ${lagBehindFastestHours.toFixed(1)}h.`
+      );
+    }
+
+    const weekdayStale =
+      !isWeekendMarketClosed &&
+      ageHours !== null &&
+      ageHours > spec.weekdayStaleHours;
+
+    if (weekdayStale || interFrameConflict) {
+      if (!interFrameConflict && ageHours !== null) {
+        flags.push(`${spec.tf} candle feed is STALE (${ageHours.toFixed(1)}h old; latest ${latestBarUtc ?? 'n/a'}).`);
+      }
+      return Object.freeze({
+        timeframe: spec.tf,
+        status: 'STALE',
+        closedCount: closed.length || frame?.confirmedCandleCount || 0,
+        incompleteCount,
+        missingGapCount,
+        latestClosedUtc: latestClosedUtc ?? frame?.lastCandleTimestampUtc ?? null,
+        latestBarUtc: latestBarUtc ?? frame?.lastCandleTimestampUtc ?? null,
+        ageHours,
+        note: interFrameConflict
+          ? `STALE / CONFLICTING: ${lagBehindFastestHours.toFixed(1)}h behind latest market feed.`
+          : `STALE: latest candle is ${ageHours?.toFixed(1) ?? '?'}h old.`,
+      });
+    }
+
+    if (missingGapCount > 0) {
+      flags.push(`${spec.tf} contains ${missingGapCount} missing candle gap(s).`);
+    }
+    if (incompleteCount > 0) {
+      flags.push(`${spec.tf} has ${incompleteCount} live forming candle(s) excluded from closed confirmation.`);
+    }
+
+    const status: TimeframeFreshnessCheck['status'] =
+      missingGapCount >= 3
+        ? 'MISSING'
+        : incompleteCount > 0
+          ? 'INCOMPLETE_BAR_PRESENT'
+          : 'FRESH';
+
+    return Object.freeze({
+      timeframe: spec.tf,
+      status,
+      closedCount: closed.length || frame?.confirmedCandleCount || 0,
+      incompleteCount,
+      missingGapCount,
+      latestClosedUtc: latestClosedUtc ?? frame?.lastCandleTimestampUtc ?? null,
+      latestBarUtc: latestBarUtc ?? frame?.lastCandleTimestampUtc ?? null,
+      ageHours,
+      note:
+        incompleteCount > 0
+          ? `Current (${incompleteCount} forming excluded; latest closed ${latestClosedUtc ?? 'n/a'}).`
+          : missingGapCount > 0
+            ? `${missingGapCount} historical gap(s); latest ${latestClosedUtc ?? 'n/a'}.`
+            : `Synchronized (${latestClosedUtc ?? frame?.lastCandleTimestampUtc ?? 'synced'}).`,
+    });
+  });
+
+  // Historical H4 structural signal age check
+  const h4LatestClosedTs = closedBarsOf(input.h4Candles).slice(-1)[0]?.timestamp ?? maxLoadedTs;
+  const latestEvent = marketStructure.latestEvent;
+  const h4SignalTimestampUtc = latestEvent?.datetimeUtc ?? null;
+  const h4SignalAgeHours =
+    latestEvent && Number.isFinite(latestEvent.timestamp) && h4LatestClosedTs > 0
+      ? Number((Math.max(0, h4LatestClosedTs - latestEvent.timestamp) / 3_600_000).toFixed(1))
+      : null;
+  const h4BarsAgo = h4SignalAgeHours !== null ? Math.round(h4SignalAgeHours / 4) : null;
+  const hasHistoricalStructureSignal = h4SignalAgeHours !== null && h4SignalAgeHours >= 24;
+  const h4SignalAgeLabel =
+    h4SignalAgeHours !== null
+      ? hasHistoricalStructureSignal
+        ? `Historical ${marketStructure.timeframe} signal (${h4SignalAgeHours.toFixed(1)}h / ~${h4BarsAgo} H4 bars old at ${h4SignalTimestampUtc}) — NOT fresh live confirmation`
+        : `${marketStructure.timeframe} structure event ${h4SignalAgeHours.toFixed(1)}h ago (${h4SignalTimestampUtc})`
+      : null;
+
+  if (hasHistoricalStructureSignal && h4SignalAgeLabel) {
+    flags.push(h4SignalAgeLabel);
+  }
+
+  const h4Check = timeframeChecks.find((c) => c.timeframe === 'H4');
+  const m15Check = timeframeChecks.find((c) => c.timeframe === 'M15');
+  const h1Check = timeframeChecks.find((c) => c.timeframe === 'H1');
+  const d1Check = timeframeChecks.find((c) => c.timeframe === 'D1');
+
+  const isStaleOrMissing =
+    !input.dataReliable ||
+    marketStructure.regime === 'INSUFFICIENT_DATA' ||
+    opUpper.includes('STALE') ||
+    opUpper.includes('CONNECTION ERROR') ||
+    opUpper.includes('UNAVAILABLE') ||
+    (h4Check?.status === 'UNLOADED' && d1Check?.status === 'UNLOADED') ||
+    h4Check?.status === 'STALE' ||
+    h1Check?.status === 'STALE' ||
+    m15Check?.status === 'STALE' ||
+    hasConflictingTimestamps;
+
+  let warning: string | null = null;
+  if (!input.dataReliable) {
+    warning = `Unreliable / incomplete candle stream (${input.dataFreshnessLabel}). Scenarios remain WAIT-only until verified market data recovers.`;
+  } else if (hasConflictingTimestamps || h4Check?.status === 'STALE' || h1Check?.status === 'STALE' || m15Check?.status === 'STALE') {
+    warning = `STALE / CONFLICTING FEED DATA: ${flags.filter((f) => f.includes('STALE') || f.includes('Conflicting')).join(' ')} Trade confirmation blocked.`;
+  } else if (opUpper.includes('STALE')) {
+    warning = `Market data is STALE (${input.dataFreshnessLabel}) — existing price zones may be outdated; trade confirmation is blocked.`;
+  } else if (h4Check?.status === 'UNLOADED') {
+    warning = 'Primary H4 structure data is not loaded — structural bias cannot be fully verified.';
+  } else if (m15Check?.status === 'UNLOADED') {
+    warning = 'M15 candle feed is not loaded — lower-timeframe breakout/retest confirmation cannot be verified until M15 loads.';
+  } else if (hasHistoricalStructureSignal && h4SignalAgeLabel) {
+    warning = `${h4SignalAgeLabel}. Require fresh M15/H1 reaction inside the entry zone rather than relying on stale H4 swings.`;
+  }
+
+  return Object.freeze({
+    isReliable: !isStaleOrMissing,
+    isStaleOrMissing,
+    operationalLabel: input.operationalLabel ?? input.dataFreshnessLabel,
+    hasConflictingTimestamps,
+    hasHistoricalStructureSignal,
+    h4SignalAgeHours,
+    h4SignalTimestampUtc,
+    h4SignalAgeLabel,
+    timeframeChecks: Object.freeze(timeframeChecks),
+    flags: Object.freeze(flags),
     warning,
   });
 }
@@ -589,7 +1145,7 @@ function buildPart6NewsFilter(
           ? `${evt.eventDateLabel} (ref — exact CAT unverified)`
           : `${evt.publishedAt || 'Timestamp unverified'}`;
 
-    const parsedMs = raw?.publishedAtUtc ? Date.parse(raw.publishedAtUtc) : NaN;
+    const parsedMs = rawTsInput ? Date.parse(rawTsInput) : NaN;
     const withinWindow = Number.isFinite(parsedMs) && Math.abs(nowMs - parsedMs) <= 90 * 60_000;
     const isImminentText =
       IMMINENT_NEWS_REGEX.test(evt.title) || IMMINENT_NEWS_REGEX.test(evt.eventDateLabel ?? '');
@@ -728,23 +1284,15 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
   const m15Frame = multiTimeframe.frames.M15;
 
   const opUpper = (input.operationalLabel ?? input.dataFreshnessLabel).toUpperCase();
-  const isStaleOrMissing =
-    !input.dataReliable ||
-    marketStructure.regime === 'INSUFFICIENT_DATA' ||
-    opUpper.includes('STALE') ||
-    opUpper.includes('CONNECTION ERROR') ||
-    opUpper.includes('UNAVAILABLE') ||
-    (h4Frame.status !== 'LOADED' && d1Frame.status !== 'LOADED');
-
-  const dataWarning = !input.dataReliable
-    ? `Unreliable / incomplete candle stream (${input.dataFreshnessLabel}). Scenarios remain WAIT-only until verified market data recovers.`
-    : opUpper.includes('STALE')
-      ? `Market data is STALE (${input.dataFreshnessLabel}) — existing price zones may be outdated; trade confirmation is blocked.`
-      : h4Frame.status !== 'LOADED'
-        ? 'Primary H4 structure data is not loaded — structural bias cannot be fully verified.'
-        : m15Frame.status !== 'LOADED'
-          ? 'M15 candle feed is not loaded — lower-timeframe breakout/retest confirmation cannot be verified until M15 loads.'
-          : null;
+  const dataAudit = evaluatePart6DataFreshness({
+    input,
+    nowMs,
+    marketStructure,
+    multiTimeframe,
+    opUpper,
+  });
+  const isStaleOrMissing = dataAudit.isStaleOrMissing;
+  const dataWarning = dataAudit.warning;
 
   const economicNewsFilter = buildPart6NewsFilter(tradeSetup, input.newsItems);
 
@@ -804,17 +1352,69 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
   const d1Bearish = d1Frame.status === 'LOADED' && d1Frame.trendDirection === 'BEARISH';
   const d1Bullish = d1Frame.status === 'LOADED' && d1Frame.trendDirection === 'BULLISH';
 
+  // Protected swings anchored cleanly to structural marketStructure swings
+  const protectedSwingHigh =
+    marketStructure.protectedHigh?.price ??
+    marketStructure.swings.filter((s) => s.side === 'HIGH').slice(-1)[0]?.price ??
+    null;
+  const protectedSwingLow =
+    marketStructure.protectedLow?.price ??
+    marketStructure.swings.filter((s) => s.side === 'LOW').slice(-1)[0]?.price ??
+    null;
+
   // =========================================================================
-  // SCENARIO A — SELL OPPORTUNITY (8 Explicit Questions)
+  // SCENARIO A — SELL OPPORTUNITY (8 Explicit Questions + Shared R:R & SL Checks)
   // =========================================================================
   const sellSrc = tradeSetup.bearishScenario;
+  const sellExecutableEntry = sellSrc.entryReferencePrice;
+  const sellStopCheck = validateStopLossAndInvalidation({
+    direction: 'SELL',
+    decimalPlaces: dp,
+    executableEntry: sellExecutableEntry,
+    entryZoneMin: sellSrc.entryZoneMin,
+    entryZoneMax: sellSrc.entryZoneMax,
+    rawStopLoss: sellSrc.stopLoss,
+    rawInvalidationLevel: sellSrc.invalidationLevel,
+    protectedSwingLevel:
+      protectedSwingHigh !== null && protectedSwingHigh > sellSrc.entryZoneMax ? protectedSwingHigh : null,
+    safeAtrH4,
+  });
+
+  // ONE shared R:R engine across card, comparison table, WAIT gates, conclusion, and Risk Desk
+  const sellSharedRr = computeSharedRiskReward({
+    direction: 'SELL',
+    executableEntryPrice: sellExecutableEntry,
+    stopLoss: sellStopCheck.price,
+    tp1: sellSrc.tp1,
+    tp2: sellSrc.tp2,
+    tp3: sellSrc.tp3,
+    currentSpotPrice: currentPrice,
+    decimalPlaces: dp,
+  });
+
+  const sellEligibility = evaluateEntryEligibility({
+    direction: 'SELL',
+    decimalPlaces: dp,
+    currentPrice,
+    entryZoneMin: sellSrc.entryZoneMin,
+    entryZoneMax: sellSrc.entryZoneMax,
+    invalidationLevel: sellStopCheck.invalidationLevel,
+    tp1: sellSrc.tp1,
+    stopConsistent: sellStopCheck.isConsistent,
+    geometryValid: sellSharedRr.geometry.valid,
+    breakoutRetest: bearishBreakout,
+    recentCandles: input.m15Candles ?? input.h1Candles ?? input.h4Candles,
+    safeAtrH4,
+    safeAtrM15,
+  });
+
   const sellPosCalc = buildScenarioPositionCalc({
     direction: 'SELL',
     symbol: input.symbol,
     category: input.category,
     decimalPlaces: dp,
-    entryPrice: sellSrc.entryReferencePrice,
-    stopLoss: sellSrc.stopLoss,
+    entryPrice: sellExecutableEntry,
+    stopLoss: sellStopCheck.price,
     tp1: sellSrc.tp1,
     tp2: sellSrc.tp2,
     tp3: sellSrc.tp3,
@@ -823,11 +1423,15 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
     openTrades: input.openTrades,
   });
 
-  const sellSlExcessive = sellSrc.riskDistancePrice > safeAtrH4 * 2.75;
+  const activeRules = input.activeStrategy?.rulesSnapshot ?? null;
+  const baseMinRr = activeRules ? activeRules.minRiskReward : 1.35;
+  const sellCountertrend = d1Bullish || (!d1Bearish && h4HighsLows.bullishSeq);
+  const minSellRr = sellCountertrend ? Math.max(baseMinRr, 1.5) : baseMinRr;
+  const sellSlExcessive = sellStopCheck.excessiveDistance;
   const sellNearZone =
     (sellSrc.keyZoneSource === 'HISTORICAL' || sellSrc.keyZoneSource === 'MANUAL') &&
     sellSrc.keyZonePrice !== null &&
-    Math.abs(currentPrice - sellSrc.entryReferencePrice) <= safeAtrH4 * 2.2;
+    sellEligibility.status === 'PRICE_INSIDE_ENTRY_ZONE';
   const sellM15BearishBos =
     sellSrc.m15ConfirmationStatus === 'CONFIRMED' ||
     bearishBreakout.classification === 'FAILED_RETEST' ||
@@ -836,10 +1440,10 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
     (m15Frame.status === 'LOADED' && m15Frame.trendDirection === 'BEARISH' && marketStructure.latestEvent?.type === 'BOS_BEARISH');
   const sellRetestComplete =
     bearishBreakout.retestOccurred && bearishBreakout.retestHeld === true;
-  const sellRrAdequate =
-    sellSrc.geometryValid &&
-    sellSrc.riskRewardTp1 >= 1.35 &&
-    !sellSrc.obstructingZoneWarning;
+  const sellRrMeetsMin = sellSharedRr.geometry.valid && sellSharedRr.rr1 >= minSellRr;
+  const sellRrAdequate = sellRrMeetsMin && !sellSrc.obstructingZoneWarning;
+
+  const h4AgeTag = dataAudit.h4SignalAgeLabel ? ` · ${dataAudit.h4SignalAgeLabel}` : '';
 
   const sellCriteria: ScenarioEvaluationCriterion[] = [
     {
@@ -868,14 +1472,19 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
             : h4HighsLows.bullishSeq
               ? 'FAILED'
               : 'PENDING',
-      evidence: `${describeFrame('H4', h4Frame)}; primary structure=${marketStructure.summaryLabel}.`,
+      evidence: `${describeFrame('H4', h4Frame)}; primary structure=${marketStructure.summaryLabel}${h4AgeTag}.`,
     },
     {
       id: 'SELL_APPROACH_RES',
-      question: '3. Is price approaching a resistance or supply zone?',
-      met: sellNearZone,
-      status: sellNearZone ? 'MET' : sellSrc.keyZoneSource === 'PRICE_DISCOVERY' ? 'PENDING' : 'PENDING',
-      evidence: `${sellSrc.keyZoneLabel} (spot ${formatRawPrice(currentPrice, dp)} vs entry zone ${formatRawPrice(sellSrc.entryZoneMin, dp)}–${formatRawPrice(sellSrc.entryZoneMax, dp)}).`,
+      question: '3. Is price approaching or inside a resistance/supply entry zone?',
+      met: sellEligibility.isImmediatelyExecutable && (sellSrc.keyZoneSource === 'HISTORICAL' || sellSrc.keyZoneSource === 'MANUAL'),
+      status:
+        sellEligibility.status === 'SETUP_INVALIDATED'
+          ? 'FAILED'
+          : sellEligibility.isImmediatelyExecutable && (sellSrc.keyZoneSource === 'HISTORICAL' || sellSrc.keyZoneSource === 'MANUAL')
+            ? 'MET'
+            : 'PENDING',
+      evidence: `${sellEligibility.label}: ${sellEligibility.explanation}`,
     },
     {
       id: 'SELL_BSL_SWEEP',
@@ -929,38 +1538,48 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
     },
     {
       id: 'SELL_RR',
-      question: '8. Is there sufficient potential reward relative to risk?',
-      met: sellRrAdequate && !sellSlExcessive && !sellPosCalc.exceedsRiskLimit,
+      question: '8. Is reward-to-risk and SL placement valid?',
+      met: sellRrAdequate && sellStopCheck.isConsistent && !sellSlExcessive && !sellPosCalc.exceedsRiskLimit,
       status:
-        !sellSrc.geometryValid || sellSrc.riskRewardTp1 < 1.2 || sellPosCalc.exceedsRiskLimit
+        !sellStopCheck.isConsistent || !sellSharedRr.geometry.valid || !sellRrMeetsMin || sellPosCalc.exceedsRiskLimit
           ? 'FAILED'
           : sellRrAdequate && !sellSlExcessive
             ? 'MET'
             : 'PENDING',
-      evidence: `TP1 ${sellSrc.riskRewardTp1.toFixed(2)}R / TP2 ${sellSrc.riskRewardTp2.toFixed(2)}R (SL dist ${formatRawPrice(sellSrc.riskDistancePrice, dp)}). ${sellSrc.obstructingZoneWarning ?? (sellPosCalc.exceedsRiskLimit ? sellPosCalc.warning ?? 'Risk limit exceeded.' : '')}`.trim(),
+      evidence: `${sellSharedRr.calculationFormula}. ${!sellStopCheck.isConsistent && sellStopCheck.validationError ? `${sellStopCheck.validationError} ` : ''}${sellSrc.obstructingZoneWarning ?? (sellPosCalc.exceedsRiskLimit ? sellPosCalc.warning ?? 'Risk limit exceeded.' : '')}`.trim(),
     },
   ];
 
-  const sellCountertrend = d1Bullish || (!d1Bearish && h4HighsLows.bullishSeq);
   const sellInvalidated =
-    currentPrice >= sellSrc.invalidationLevel || !sellSrc.geometryValid;
+    currentPrice >= sellStopCheck.invalidationLevel ||
+    !sellSharedRr.geometry.valid ||
+    !sellStopCheck.isConsistent;
   const sellCountertrendStrictPass =
     !sellCountertrend ||
     (Boolean(bslSweptEvent) && sellM15BearishBos && (bearishBreakout.displacementConfirmed || sellRetestComplete));
 
   const sellBlocks: string[] = [];
   if (isStaleOrMissing && dataWarning) sellBlocks.push(dataWarning);
-  if (sellInvalidated) {
+  if (!sellStopCheck.isConsistent && sellStopCheck.validationError) {
+    sellBlocks.push(sellStopCheck.validationError);
+  } else if (sellInvalidated) {
     sellBlocks.push(
-      `Price (${formatRawPrice(currentPrice, dp)}) breached or invalidated SELL ceiling (${formatRawPrice(sellSrc.invalidationLevel, dp)}).`
+      `Price (${formatRawPrice(currentPrice, dp)}) breached or invalidated SELL ceiling (${formatRawPrice(sellStopCheck.invalidationLevel, dp)}).`
     );
+  }
+  if (!sellEligibility.isImmediatelyExecutable && !sellInvalidated) {
+    sellBlocks.push(`${sellEligibility.label}: ${sellEligibility.requiredAction}`);
   }
   if (!sellM15BearishBos) {
     sellBlocks.push('Missing confirmed M15 bearish BOS / failed reclaim.');
   }
   if (sellSrc.obstructingZoneWarning) sellBlocks.push(sellSrc.obstructingZoneWarning);
-  if (!sellRrAdequate) sellBlocks.push(`TP1 R:R (${sellSrc.riskRewardTp1.toFixed(2)}R) insufficient.`);
-  if (sellSlExcessive) sellBlocks.push(`Stop-loss distance (${formatRawPrice(sellSrc.riskDistancePrice, dp)}) exceeds 2.75× H4 ATR.`);
+  if (!sellRrMeetsMin) {
+    sellBlocks.push(`TP1 R:R (${sellSharedRr.rr1.toFixed(2)}R) is below ${minSellRr.toFixed(2)}R minimum.`);
+  }
+  if (sellSlExcessive) {
+    sellBlocks.push(`Stop-loss distance (${formatRawPrice(sellStopCheck.distancePrice, dp)} / ${sellStopCheck.distanceAtr.toFixed(2)}× H4 ATR) exceeds 2.50× H4 ATR.`);
+  }
   if (sellPosCalc.exceedsRiskLimit && sellPosCalc.warning) sellBlocks.push(sellPosCalc.warning);
   if (economicNewsFilter.exposureStatus === 'BLOCKED_HIGH_RISK') {
     sellBlocks.push(economicNewsFilter.confirmationUnreliableReason ?? 'High-impact news restriction active.');
@@ -972,6 +1591,8 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
   const sellCanConfirm =
     !isStaleOrMissing &&
     !sellInvalidated &&
+    sellStopCheck.isConsistent &&
+    sellEligibility.isImmediatelyExecutable &&
     sellM15BearishBos &&
     sellRrAdequate &&
     !sellSlExcessive &&
@@ -987,12 +1608,22 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
     ? 'INVALIDATED'
     : sellCanConfirm
       ? 'CONFIRMED'
-      : sellMetCount >= 4 && !sellSlExcessive
+      : sellMetCount >= 4 && !sellSlExcessive && sellStopCheck.isConsistent
         ? 'DEVELOPING'
         : 'WAITING';
 
   const sellConfidence: Part6DirectionalScenario['confidence'] =
-    sellStatus === 'INVALIDATED' || sellBlocks.some((b) => b.includes('Risk') || b.includes('High-impact') || b.includes('Unreliable') || b.includes('STALE'))
+    sellStatus === 'INVALIDATED' ||
+    isStaleOrMissing ||
+    sellBlocks.some(
+      (b) =>
+        b.includes('Risk limit') ||
+        b.includes('drawdown') ||
+        b.includes('High-impact') ||
+        b.includes('Unreliable') ||
+        b.includes('STALE') ||
+        b.includes('Contradictory')
+    )
       ? 'BLOCKED'
       : sellStatus === 'CONFIRMED'
         ? sellMetCount >= 6 && !sellCountertrend
@@ -1034,10 +1665,25 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
 
   const sellExplanation =
     sellStatus === 'CONFIRMED'
-      ? `Bearish setup confirmed inside ${sellSrc.keyZoneLabel}: closed structure aligns short with ${sellMatchedTriggers.join(' + ') || 'validated bearish trigger'}, targeting ${formatRawPrice(sellSrc.tp1, dp)} (${sellSrc.riskRewardTp1.toFixed(2)}R).`
+      ? `Bearish setup confirmed inside ${sellSrc.keyZoneLabel}: closed structure aligns short with ${sellMatchedTriggers.join(' + ') || 'validated bearish trigger'}, targeting ${formatRawPrice(sellSrc.tp1, dp)} (${sellSharedRr.rr1.toFixed(2)}R).`
       : sellStatus === 'INVALIDATED'
-        ? `Bearish scenario is INVALIDATED above ${formatRawPrice(sellSrc.invalidationLevel, dp)}. Wait for a new lower high / resistance formation.`
-        : `${sellCountertrend ? 'Countertrend bearish scenario: ' : 'Bearish continuation plan: '}price must react from ${sellSrc.keyZoneLabel} (or break support with a failed bullish retest) and print closed M15 bearish BOS/displacement before short entry is valid (${sellMetCount}/8 checks met).`;
+        ? `${!sellStopCheck.isConsistent && sellStopCheck.validationError ? `SELL scenario REJECTED: ${sellStopCheck.validationError}` : `Bearish scenario is INVALIDATED above ${formatRawPrice(sellStopCheck.invalidationLevel, dp)}. Wait for a new lower high / resistance formation.`}`
+        : !sellEligibility.isImmediatelyExecutable
+          ? `${sellEligibility.label}: ${sellEligibility.explanation} (${sellMetCount}/8 checks met).`
+          : `${sellCountertrend ? 'Countertrend bearish scenario: ' : 'Bearish continuation plan: '}price sits inside ${sellSrc.keyZoneLabel}; print closed M15 bearish BOS/displacement before short entry is valid (${sellMetCount}/8 checks met).`;
+
+  const syncedSellSourceScenario: DirectionalSetupScenario = {
+    ...sellSrc,
+    riskRewardTp1: sellSharedRr.rr1,
+    riskRewardTp2: sellSharedRr.rr2 ?? sellSrc.riskRewardTp2,
+    riskRewardTp3: sellSharedRr.rr3,
+    riskRewardAtSpot: sellSharedRr.spotRr1,
+    riskDistancePrice: sellStopCheck.distancePrice,
+    geometryValid: sellSharedRr.geometry.valid && sellStopCheck.isConsistent,
+    geometryErrors: sellStopCheck.validationError
+      ? [sellStopCheck.validationError, ...sellSharedRr.geometry.errors]
+      : sellSharedRr.geometry.errors,
+  };
 
   const sellScenario: Part6DirectionalScenario = Object.freeze({
     id: 'SELL',
@@ -1050,6 +1696,7 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
     countertrendLabel: sellCountertrend
       ? `COUNTERTREND SETUP (${d1Bullish ? 'D1 Bullish' : 'H4 Bullish'}) — requires BSL sweep + M15 BOS & displacement`
       : null,
+    entryEligibility: sellEligibility,
     matchedTriggerTypes: Object.freeze(sellMatchedTriggers),
     explanation: sellExplanation,
     relevantZoneLabel: sellSrc.keyZoneLabel,
@@ -1066,25 +1713,35 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
     entryZone: {
       min: sellSrc.entryZoneMin,
       max: sellSrc.entryZoneMax,
-      reference: sellSrc.entryReferencePrice,
+      reference: sellExecutableEntry,
     },
     stopLoss: {
-      price: sellSrc.stopLoss,
-      reasoning: `Placed above structural resistance/protected swing high (${formatRawPrice(sellSrc.invalidationLevel, dp)}) plus ATR buffer to absorb routine liquidity wicks.`,
-      distancePrice: sellSrc.riskDistancePrice,
+      price: sellStopCheck.price,
+      protectedSwingLevel: sellStopCheck.protectedSwingLevel,
+      atrBufferPrice: sellStopCheck.atrBufferPrice,
+      calculationFormula: sellStopCheck.calculationFormula,
+      reasoning: sellStopCheck.isConsistent
+        ? `${sellStopCheck.calculationFormula}${sellSlExcessive ? ' [WARNING: EXCESSIVE STOP DISTANCE > 2.50× ATR]' : '.'}`
+        : sellStopCheck.validationError ?? 'Inconsistent stop placement rejected.',
+      distancePrice: sellStopCheck.distancePrice,
+      distanceAtr: sellStopCheck.distanceAtr,
       excessiveDistance: sellSlExcessive,
+      isConsistent: sellStopCheck.isConsistent,
+      validationError: sellStopCheck.validationError,
     },
     takeProfits: {
+      executableEntryPrice: sellExecutableEntry,
       tp1: sellSrc.tp1,
       tp2: sellSrc.tp2,
       tp3: sellSrc.tp3,
-      rr1: sellSrc.riskRewardTp1,
-      rr2: sellSrc.riskRewardTp2,
-      rr3: sellSrc.riskRewardTp3,
-      spotRr1: sellSrc.riskRewardAtSpot ?? null,
+      rr1: sellSharedRr.rr1,
+      rr2: sellSharedRr.rr2 ?? sellSrc.riskRewardTp2,
+      rr3: sellSharedRr.rr3,
+      spotRr1: sellSharedRr.spotRr1,
+      calculationFormula: sellSharedRr.calculationFormula,
     },
     invalidation: {
-      level: sellSrc.invalidationLevel,
+      level: sellStopCheck.invalidationLevel,
       condition: sellSrc.invalidationReason,
       breached: sellInvalidated,
     },
@@ -1099,20 +1756,61 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
       m15: describeFrame('M15', m15Frame),
     },
     blockingReasons: Object.freeze(sellBlocks),
-    sourceScenario: sellSrc,
+    sourceScenario: syncedSellSourceScenario,
   });
 
   // =========================================================================
-  // SCENARIO B — BUY OPPORTUNITY (8 Explicit Questions + Countertrend Rules)
+  // SCENARIO B — BUY OPPORTUNITY (8 Explicit Questions + Shared R:R & SL Checks)
   // =========================================================================
   const buySrc = tradeSetup.bullishScenario;
+  const buyExecutableEntry = buySrc.entryReferencePrice;
+  const buyStopCheck = validateStopLossAndInvalidation({
+    direction: 'BUY',
+    decimalPlaces: dp,
+    executableEntry: buyExecutableEntry,
+    entryZoneMin: buySrc.entryZoneMin,
+    entryZoneMax: buySrc.entryZoneMax,
+    rawStopLoss: buySrc.stopLoss,
+    rawInvalidationLevel: buySrc.invalidationLevel,
+    protectedSwingLevel:
+      protectedSwingLow !== null && protectedSwingLow < buySrc.entryZoneMin ? protectedSwingLow : null,
+    safeAtrH4,
+  });
+
+  const buySharedRr = computeSharedRiskReward({
+    direction: 'BUY',
+    executableEntryPrice: buyExecutableEntry,
+    stopLoss: buyStopCheck.price,
+    tp1: buySrc.tp1,
+    tp2: buySrc.tp2,
+    tp3: buySrc.tp3,
+    currentSpotPrice: currentPrice,
+    decimalPlaces: dp,
+  });
+
+  const buyEligibility = evaluateEntryEligibility({
+    direction: 'BUY',
+    decimalPlaces: dp,
+    currentPrice,
+    entryZoneMin: buySrc.entryZoneMin,
+    entryZoneMax: buySrc.entryZoneMax,
+    invalidationLevel: buyStopCheck.invalidationLevel,
+    tp1: buySrc.tp1,
+    stopConsistent: buyStopCheck.isConsistent,
+    geometryValid: buySharedRr.geometry.valid,
+    breakoutRetest: bullishBreakout,
+    recentCandles: input.m15Candles ?? input.h1Candles ?? input.h4Candles,
+    safeAtrH4,
+    safeAtrM15,
+  });
+
   const buyPosCalc = buildScenarioPositionCalc({
     direction: 'BUY',
     symbol: input.symbol,
     category: input.category,
     decimalPlaces: dp,
-    entryPrice: buySrc.entryReferencePrice,
-    stopLoss: buySrc.stopLoss,
+    entryPrice: buyExecutableEntry,
+    stopLoss: buyStopCheck.price,
     tp1: buySrc.tp1,
     tp2: buySrc.tp2,
     tp3: buySrc.tp3,
@@ -1121,11 +1819,11 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
     openTrades: input.openTrades,
   });
 
-  const buySlExcessive = buySrc.riskDistancePrice > safeAtrH4 * 2.75;
+  const buySlExcessive = buyStopCheck.excessiveDistance;
   const buyNearMajorSupport =
     (buySrc.keyZoneSource === 'HISTORICAL' || buySrc.keyZoneSource === 'MANUAL') &&
     buySrc.keyZonePrice !== null &&
-    Math.abs(currentPrice - buySrc.entryReferencePrice) <= safeAtrH4 * 2.2;
+    buyEligibility.status === 'PRICE_INSIDE_ENTRY_ZONE';
   const m15HlCheck = detectM15HigherLowAndResistanceBreak(input.m15Candles, safeAtrM15);
   const buyBrokenRes =
     bullishBreakout.classification === 'CONFIRMED_BREAKOUT' ||
@@ -1139,19 +1837,22 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
       h4Frame.regime === 'TRANSITIONAL' &&
       marketStructure.latestEvent?.type === 'CHOCH_BULLISH');
   const buyCountertrend = d1Bearish || (!d1Bullish && h4HighsLows.bearishSeq);
-  const minBuyRr = buyCountertrend ? 1.5 : 1.35;
-  const buyRrAdequate =
-    buySrc.geometryValid &&
-    buySrc.riskRewardTp1 >= minBuyRr &&
-    !buySrc.obstructingZoneWarning;
+  const minBuyRr = buyCountertrend ? Math.max(baseMinRr, 1.5) : baseMinRr;
+  const buyRrMeetsMin = buySharedRr.geometry.valid && buySharedRr.rr1 >= minBuyRr;
+  const buyRrAdequate = buyRrMeetsMin && !buySrc.obstructingZoneWarning;
 
   const buyCriteria: ScenarioEvaluationCriterion[] = [
     {
       id: 'BUY_NEAR_SUPPORT',
-      question: '1. Is price approaching a major support or demand zone?',
-      met: buyNearMajorSupport,
-      status: buyNearMajorSupport ? 'MET' : 'PENDING',
-      evidence: `${buySrc.keyZoneLabel} (spot ${formatRawPrice(currentPrice, dp)} vs entry zone ${formatRawPrice(buySrc.entryZoneMin, dp)}–${formatRawPrice(buySrc.entryZoneMax, dp)}).`,
+      question: '1. Is price approaching or inside a major support/demand entry zone?',
+      met: buyEligibility.isImmediatelyExecutable && (buySrc.keyZoneSource === 'HISTORICAL' || buySrc.keyZoneSource === 'MANUAL'),
+      status:
+        buyEligibility.status === 'SETUP_INVALIDATED'
+          ? 'FAILED'
+          : buyEligibility.isImmediatelyExecutable && (buySrc.keyZoneSource === 'HISTORICAL' || buySrc.keyZoneSource === 'MANUAL')
+            ? 'MET'
+            : 'PENDING',
+      evidence: `${buyEligibility.label}: ${buyEligibility.explanation}`,
     },
     {
       id: 'BUY_SSL_SWEEP',
@@ -1222,19 +1923,19 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
           : buyH1OrH4Recovery
             ? 'MET'
             : 'PENDING',
-      evidence: `${describeFrame('H4', h4Frame)}; ${describeFrame('H1', h1Frame)}.`,
+      evidence: `${describeFrame('H4', h4Frame)}; ${describeFrame('H1', h1Frame)}${h4AgeTag}.`,
     },
     {
       id: 'BUY_RR',
-      question: '8. Is the reward-to-risk ratio acceptable?',
-      met: buyRrAdequate && !buySlExcessive && !buyPosCalc.exceedsRiskLimit,
+      question: '8. Is reward-to-risk and SL placement valid?',
+      met: buyRrAdequate && buyStopCheck.isConsistent && !buySlExcessive && !buyPosCalc.exceedsRiskLimit,
       status:
-        !buySrc.geometryValid || buySrc.riskRewardTp1 < 1.2 || buyPosCalc.exceedsRiskLimit
+        !buyStopCheck.isConsistent || !buySharedRr.geometry.valid || !buyRrMeetsMin || buyPosCalc.exceedsRiskLimit
           ? 'FAILED'
           : buyRrAdequate && !buySlExcessive
             ? 'MET'
             : 'PENDING',
-      evidence: `TP1 ${buySrc.riskRewardTp1.toFixed(2)}R (${buyCountertrend ? 'min 1.50R countertrend' : 'min 1.35R'}) / TP2 ${buySrc.riskRewardTp2.toFixed(2)}R. ${buySrc.obstructingZoneWarning ?? (buyPosCalc.exceedsRiskLimit ? buyPosCalc.warning ?? 'Risk limit exceeded.' : '')}`.trim(),
+      evidence: `${buySharedRr.calculationFormula} (min ${minBuyRr.toFixed(2)}R${buyCountertrend ? ' countertrend' : ''}). ${!buyStopCheck.isConsistent && buyStopCheck.validationError ? `${buyStopCheck.validationError} ` : ''}${buySrc.obstructingZoneWarning ?? (buyPosCalc.exceedsRiskLimit ? buyPosCalc.warning ?? 'Risk limit exceeded.' : '')}`.trim(),
     },
   ];
 
@@ -1251,14 +1952,21 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
       buyRrAdequate;
 
   const buyInvalidated =
-    currentPrice <= buySrc.invalidationLevel || !buySrc.geometryValid;
+    currentPrice <= buyStopCheck.invalidationLevel ||
+    !buySharedRr.geometry.valid ||
+    !buyStopCheck.isConsistent;
 
   const buyBlocks: string[] = [];
   if (isStaleOrMissing && dataWarning) buyBlocks.push(dataWarning);
-  if (buyInvalidated) {
+  if (!buyStopCheck.isConsistent && buyStopCheck.validationError) {
+    buyBlocks.push(buyStopCheck.validationError);
+  } else if (buyInvalidated) {
     buyBlocks.push(
-      `Price (${formatRawPrice(currentPrice, dp)}) breached or invalidated BUY floor (${formatRawPrice(buySrc.invalidationLevel, dp)}).`
+      `Price (${formatRawPrice(currentPrice, dp)}) breached or invalidated BUY floor (${formatRawPrice(buyStopCheck.invalidationLevel, dp)}).`
     );
+  }
+  if (!buyEligibility.isImmediatelyExecutable && !buyInvalidated) {
+    buyBlocks.push(`${buyEligibility.label}: ${buyEligibility.requiredAction}`);
   }
   if (buyCountertrend && (!m15HlCheck.hasHigherLow || !buyBrokenRes)) {
     buyBlocks.push('Countertrend BUY requires closed M15 higher low + short-term resistance break & retest.');
@@ -1266,8 +1974,12 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
     buyBlocks.push('Missing completed M15 bullish BOS, reclaim, or support rejection confirmation.');
   }
   if (buySrc.obstructingZoneWarning) buyBlocks.push(buySrc.obstructingZoneWarning);
-  if (!buyRrAdequate) buyBlocks.push(`TP1 R:R (${buySrc.riskRewardTp1.toFixed(2)}R) below ${minBuyRr.toFixed(2)}R requirement.`);
-  if (buySlExcessive) buyBlocks.push(`Stop-loss distance (${formatRawPrice(buySrc.riskDistancePrice, dp)}) exceeds 2.75× H4 ATR.`);
+  if (!buyRrMeetsMin) {
+    buyBlocks.push(`TP1 R:R (${buySharedRr.rr1.toFixed(2)}R) is below ${minBuyRr.toFixed(2)}R minimum.`);
+  }
+  if (buySlExcessive) {
+    buyBlocks.push(`Stop-loss distance (${formatRawPrice(buyStopCheck.distancePrice, dp)} / ${buyStopCheck.distanceAtr.toFixed(2)}× H4 ATR) exceeds 2.50× H4 ATR.`);
+  }
   if (buyPosCalc.exceedsRiskLimit && buyPosCalc.warning) buyBlocks.push(buyPosCalc.warning);
   if (economicNewsFilter.exposureStatus === 'BLOCKED_HIGH_RISK') {
     buyBlocks.push(economicNewsFilter.confirmationUnreliableReason ?? 'High-impact news restriction active.');
@@ -1276,6 +1988,8 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
   const buyCanConfirm =
     !isStaleOrMissing &&
     !buyInvalidated &&
+    buyStopCheck.isConsistent &&
+    buyEligibility.isImmediatelyExecutable &&
     buyNearMajorSupport &&
     buyRrAdequate &&
     !buySlExcessive &&
@@ -1289,12 +2003,22 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
     ? 'INVALIDATED'
     : buyCanConfirm
       ? 'CONFIRMED'
-      : buyMetCount >= 4 && !buySlExcessive
+      : buyMetCount >= 4 && !buySlExcessive && buyStopCheck.isConsistent
         ? 'DEVELOPING'
         : 'WAITING';
 
   const buyConfidence: Part6DirectionalScenario['confidence'] =
-    buyStatus === 'INVALIDATED' || buyBlocks.some((b) => b.includes('Risk') || b.includes('High-impact') || b.includes('Unreliable') || b.includes('STALE'))
+    buyStatus === 'INVALIDATED' ||
+    isStaleOrMissing ||
+    buyBlocks.some(
+      (b) =>
+        b.includes('Risk limit') ||
+        b.includes('drawdown') ||
+        b.includes('High-impact') ||
+        b.includes('Unreliable') ||
+        b.includes('STALE') ||
+        b.includes('Contradictory')
+    )
       ? 'BLOCKED'
       : buyStatus === 'CONFIRMED'
         ? buyCountertrend
@@ -1338,10 +2062,25 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
 
   const buyExplanation =
     buyStatus === 'CONFIRMED'
-      ? `${buyCountertrend ? 'Countertrend BUY recovery confirmed' : 'Bullish setup confirmed'} at ${buySrc.keyZoneLabel}: ${buyMatchedTriggers.join(' + ') || 'validated bullish trigger'} with TP1 at ${formatRawPrice(buySrc.tp1, dp)} (${buySrc.riskRewardTp1.toFixed(2)}R).`
+      ? `${buyCountertrend ? 'Countertrend BUY recovery confirmed' : 'Bullish setup confirmed'} inside ${buySrc.keyZoneLabel}: ${buyMatchedTriggers.join(' + ') || 'validated bullish trigger'} with TP1 at ${formatRawPrice(buySrc.tp1, dp)} (${buySharedRr.rr1.toFixed(2)}R).`
       : buyStatus === 'INVALIDATED'
-        ? `Bullish scenario is INVALIDATED below ${formatRawPrice(buySrc.invalidationLevel, dp)}. Wait for a new higher low / demand structure to form.`
-        : `${buyCountertrend ? 'COUNTERTREND BUY WATCH: Even with broader D1/H4 bearish pressure, a rebound setup develops if price holds support/sweeps SSL, establishes an M15 higher low, breaks short-term resistance and holds the retest (' + buyMetCount + '/8 checks).' : 'Bullish continuation plan: awaiting support hold or confirmed resistance breakout + retest (' + buyMetCount + '/8 checks).'}`;
+        ? `${!buyStopCheck.isConsistent && buyStopCheck.validationError ? `BUY scenario REJECTED: ${buyStopCheck.validationError}` : `Bullish scenario is INVALIDATED below ${formatRawPrice(buyStopCheck.invalidationLevel, dp)}. Wait for a new higher low / demand structure to form.`}`
+        : !buyEligibility.isImmediatelyExecutable
+          ? `${buyEligibility.label}: ${buyEligibility.explanation} (${buyMetCount}/8 checks met).`
+          : `${buyCountertrend ? 'COUNTERTREND BUY WATCH: Even with broader D1/H4 bearish pressure, a rebound setup develops if price holds support/sweeps SSL, establishes an M15 higher low, breaks short-term resistance and holds the retest (' + buyMetCount + '/8 checks).' : 'Bullish continuation plan: price sits inside entry zone awaiting closed M15 confirmation (' + buyMetCount + '/8 checks).'}`;
+
+  const syncedBuySourceScenario: DirectionalSetupScenario = {
+    ...buySrc,
+    riskRewardTp1: buySharedRr.rr1,
+    riskRewardTp2: buySharedRr.rr2 ?? buySrc.riskRewardTp2,
+    riskRewardTp3: buySharedRr.rr3,
+    riskRewardAtSpot: buySharedRr.spotRr1,
+    riskDistancePrice: buyStopCheck.distancePrice,
+    geometryValid: buySharedRr.geometry.valid && buyStopCheck.isConsistent,
+    geometryErrors: buyStopCheck.validationError
+      ? [buyStopCheck.validationError, ...buySharedRr.geometry.errors]
+      : buySharedRr.geometry.errors,
+  };
 
   const buyScenario: Part6DirectionalScenario = Object.freeze({
     id: 'BUY',
@@ -1354,6 +2093,7 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
     countertrendLabel: buyCountertrend
       ? `COUNTERTREND SETUP (${d1Bearish ? 'D1 Bearish' : 'H4 Bearish'}) — stricter M15 HL + resistance break & retest + >=1.5R required`
       : null,
+    entryEligibility: buyEligibility,
     matchedTriggerTypes: Object.freeze(buyMatchedTriggers),
     explanation: buyExplanation,
     relevantZoneLabel: buySrc.keyZoneLabel,
@@ -1367,30 +2107,40 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
     criteriaChecks: Object.freeze(buyCriteria),
     criteriaMetCount: buyMetCount,
     confirmationRequired: buyCountertrend
-      ? `COUNTERTREND CONFIRMATION: Establish closed M15 higher low, close decisively above short-term resistance inside/above ${formatRawPrice(buySrc.entryZoneMin, dp)}–${formatRawPrice(buySrc.entryZoneMax, dp)}, and hold the retest above ${formatRawPrice(buySrc.invalidationLevel, dp)}.`
+      ? `COUNTERTREND CONFIRMATION: Establish closed M15 higher low, close decisively above short-term resistance inside/above ${formatRawPrice(buySrc.entryZoneMin, dp)}–${formatRawPrice(buySrc.entryZoneMax, dp)}, and hold the retest above ${formatRawPrice(buyStopCheck.invalidationLevel, dp)}.`
       : buySrc.confirmationRequired,
     entryZone: {
       min: buySrc.entryZoneMin,
       max: buySrc.entryZoneMax,
-      reference: buySrc.entryReferencePrice,
+      reference: buyExecutableEntry,
     },
     stopLoss: {
-      price: buySrc.stopLoss,
-      reasoning: `Placed below structural demand/protected swing low (${formatRawPrice(buySrc.invalidationLevel, dp)}) plus ATR buffer to absorb routine liquidity wicks.`,
-      distancePrice: buySrc.riskDistancePrice,
+      price: buyStopCheck.price,
+      protectedSwingLevel: buyStopCheck.protectedSwingLevel,
+      atrBufferPrice: buyStopCheck.atrBufferPrice,
+      calculationFormula: buyStopCheck.calculationFormula,
+      reasoning: buyStopCheck.isConsistent
+        ? `${buyStopCheck.calculationFormula}${buySlExcessive ? ' [WARNING: EXCESSIVE STOP DISTANCE > 2.50× ATR]' : '.'}`
+        : buyStopCheck.validationError ?? 'Inconsistent stop placement rejected.',
+      distancePrice: buyStopCheck.distancePrice,
+      distanceAtr: buyStopCheck.distanceAtr,
       excessiveDistance: buySlExcessive,
+      isConsistent: buyStopCheck.isConsistent,
+      validationError: buyStopCheck.validationError,
     },
     takeProfits: {
+      executableEntryPrice: buyExecutableEntry,
       tp1: buySrc.tp1,
       tp2: buySrc.tp2,
       tp3: buySrc.tp3,
-      rr1: buySrc.riskRewardTp1,
-      rr2: buySrc.riskRewardTp2,
-      rr3: buySrc.riskRewardTp3,
-      spotRr1: buySrc.riskRewardAtSpot ?? null,
+      rr1: buySharedRr.rr1,
+      rr2: buySharedRr.rr2 ?? buySrc.riskRewardTp2,
+      rr3: buySharedRr.rr3,
+      spotRr1: buySharedRr.spotRr1,
+      calculationFormula: buySharedRr.calculationFormula,
     },
     invalidation: {
-      level: buySrc.invalidationLevel,
+      level: buyStopCheck.invalidationLevel,
       condition: buySrc.invalidationReason,
       breached: buyInvalidated,
     },
@@ -1405,20 +2155,20 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
       m15: describeFrame('M15', m15Frame),
     },
     blockingReasons: Object.freeze(buyBlocks),
-    sourceScenario: buySrc,
+    sourceScenario: syncedBuySourceScenario,
   });
 
   // =========================================================================
-  // SCENARIO C — WAIT / NO TRADE EVALUATOR (All 9 Triggers)
+  // SCENARIO C — WAIT / NO TRADE EVALUATOR (All 9 Unified Gates)
   // =========================================================================
   const betweenSrNoSetup =
-    (marketStructure.regime === 'RANGING' ||
-      (supportResistance.nearestSupport !== null &&
-        supportResistance.nearestResistance !== null &&
-        currentPrice > supportResistance.nearestSupport.zoneHigh + safeAtrM15 * 0.5 &&
-        currentPrice < supportResistance.nearestResistance.zoneLow - safeAtrM15 * 0.5 &&
-        sellStatus !== 'CONFIRMED' &&
-        buyStatus !== 'CONFIRMED'));
+    marketStructure.regime === 'RANGING' ||
+    (supportResistance.nearestSupport !== null &&
+      supportResistance.nearestResistance !== null &&
+      currentPrice > supportResistance.nearestSupport.zoneHigh + safeAtrM15 * 0.5 &&
+      currentPrice < supportResistance.nearestResistance.zoneLow - safeAtrM15 * 0.5 &&
+      sellStatus !== 'CONFIRMED' &&
+      buyStatus !== 'CONFIRMED');
 
   const conflictingStructure =
     multiTimeframe.disagreementAnalysis?.classification === 'GENUINE_STRUCTURAL_CONFLICT' ||
@@ -1438,12 +2188,25 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
     (bullishBreakout.candleCloseBeyond && !bullishBreakout.retestOccurred) ||
     (bearishBreakout.candleCloseBeyond && !bearishBreakout.retestOccurred) ||
     bullishBreakout.classification === 'FAILED_RETEST' ||
-    bearishBreakout.classification === 'FAILED_RETEST';
+    bearishBreakout.classification === 'FAILED_RETEST' ||
+    sellEligibility.status === 'RETEST_REQUIRED' ||
+    buyEligibility.status === 'RETEST_REQUIRED';
 
-  const excessiveSl = sellSlExcessive && buySlExcessive;
-  const insufficientRr =
-    (!sellRrAdequate || sellPosCalc.exceedsRiskLimit) &&
-    (!buyRrAdequate || buyPosCalc.exceedsRiskLimit);
+  const sellDominantOrH4 =
+    sellScenario.score >= buyScenario.score || h4Frame.trendDirection === 'BEARISH';
+  const buyDominantOrH4 =
+    buyScenario.score >= sellScenario.score || h4Frame.trendDirection === 'BULLISH';
+  const excessiveSlGateActive =
+    (sellSlExcessive && sellDominantOrH4) ||
+    (buySlExcessive && buyDominantOrH4) ||
+    (sellSlExcessive && buySlExcessive) ||
+    !sellStopCheck.isConsistent ||
+    !buyStopCheck.isConsistent ||
+    sellPosCalc.exceedsRiskLimit ||
+    buyPosCalc.exceedsRiskLimit;
+
+  // Strictly uses shared R:R against numeric minimum so 2.48R NEVER gets flagged as < 1.35R!
+  const insufficientRrGateActive = !sellRrMeetsMin && !buyRrMeetsMin;
 
   const waitConditions: Part6WaitConditionItem[] = [
     {
@@ -1485,25 +2248,28 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
       label: 'Retest Incomplete / Failed',
       active: incompleteRetest,
       detail: incompleteRetest
-        ? 'Breakout or breakdown has not completed a clean holding retest yet.'
+        ? 'Breakout or zone exit requires a clean holding retest before entry.'
         : 'No incomplete retest pending.',
     },
     {
       code: 'EXCESSIVE_SL_DISTANCE',
-      label: 'Excessive Stop-Loss Distance',
-      active: excessiveSl || sellPosCalc.exceedsRiskLimit || buyPosCalc.exceedsRiskLimit,
-      detail:
-        excessiveSl || sellPosCalc.exceedsRiskLimit || buyPosCalc.exceedsRiskLimit
-          ? `One or both setups exceed stop-distance (2.75× H4 ATR) or configured risk/drawdown limit.`
-          : 'Stop-loss distances sit within configured risk tolerances.',
+      label: 'Stop-Loss / Risk Guard Active',
+      active: excessiveSlGateActive,
+      detail: !sellStopCheck.isConsistent || !buyStopCheck.isConsistent
+        ? `${sellStopCheck.validationError ?? buyStopCheck.validationError}`
+        : excessiveSlGateActive
+          ? `Exceeds 2.50× H4 ATR stop tolerance or configured risk/drawdown limit (SELL ${sellStopCheck.distanceAtr.toFixed(2)}× / BUY ${buyStopCheck.distanceAtr.toFixed(2)}× ATR).`
+          : sellSlExcessive || buySlExcessive
+            ? `Alternate scenario exceeds 2.50× H4 ATR (SELL ${sellStopCheck.distanceAtr.toFixed(2)}× / BUY ${buyStopCheck.distanceAtr.toFixed(2)}× ATR); primary candidate sits within limit.`
+            : `Both stop-loss distances sit cleanly within 2.50× H4 ATR & risk limits.`,
     },
     {
       code: 'INSUFFICIENT_RR',
-      label: 'Insufficient Reward-to-Risk / Barrier',
-      active: insufficientRr,
-      detail: insufficientRr
-        ? `Neither direction cleanly achieves minimum structural R:R without opposing barrier obstruction.`
-        : `At least one direction offers >= 1.35R structural runway (SELL ${sellSrc.riskRewardTp1.toFixed(2)}R / BUY ${buySrc.riskRewardTp1.toFixed(2)}R).`,
+      label: 'Insufficient Reward-to-Risk Ratio',
+      active: insufficientRrGateActive,
+      detail: insufficientRrGateActive
+        ? `Neither direction meets minimum numerical R:R (SELL ${sellSharedRr.rr1.toFixed(2)}R vs ${minSellRr.toFixed(2)}R min; BUY ${buySharedRr.rr1.toFixed(2)}R vs ${minBuyRr.toFixed(2)}R min).`
+        : `Clear — ${sellRrMeetsMin ? `SELL ${sellSharedRr.rr1.toFixed(2)}R >= ${minSellRr.toFixed(2)}R` : `BUY ${buySharedRr.rr1.toFixed(2)}R >= ${minBuyRr.toFixed(2)}R`} on shared entry/SL/TP1 math.${sellSrc.obstructingZoneWarning || buySrc.obstructingZoneWarning ? ' (Note: S&R barrier obstruction tracked separately.)' : ''}`,
     },
     {
       code: 'HIGH_IMPACT_NEWS',
@@ -1513,9 +2279,9 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
     },
     {
       code: 'INSUFFICIENT_OR_STALE_DATA',
-      label: 'Insufficient or Stale Market Data',
+      label: 'Insufficient / Stale / Conflicting Data',
       active: isStaleOrMissing,
-      detail: dataWarning ?? 'All required market feeds are reliable.',
+      detail: dataWarning ?? 'All inspected D1, H4, H1 & M15 feeds are synchronized.',
     },
   ];
 
@@ -1524,10 +2290,10 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
   const levelToBreakOrDefend = [
     supportResistance.nearestResistance
       ? `Resistance ${formatRawPrice(supportResistance.nearestResistance.zoneLow, dp)}–${formatRawPrice(supportResistance.nearestResistance.zoneHigh, dp)}`
-      : `Ceiling ${formatRawPrice(sellSrc.invalidationLevel, dp)}`,
+      : `Ceiling ${formatRawPrice(sellStopCheck.invalidationLevel, dp)}`,
     supportResistance.nearestSupport
       ? `Support ${formatRawPrice(supportResistance.nearestSupport.zoneLow, dp)}–${formatRawPrice(supportResistance.nearestSupport.zoneHigh, dp)}`
-      : `Floor ${formatRawPrice(buySrc.invalidationLevel, dp)}`,
+      : `Floor ${formatRawPrice(buyStopCheck.invalidationLevel, dp)}`,
   ].join(' vs. ');
 
   const activeWaitLabels = waitConditions.filter((w) => w.active).map((w) => w.label);
@@ -1544,15 +2310,20 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
     : [];
   const combinedMissingConfirmations =
     waitGateMissing.length > 0
-      ? waitGateMissing
+      ? [...waitGateMissing, ...directionalBlockItems.filter((d) => !waitGateMissing.some((w) => d.includes(w))).slice(0, 2)]
       : directionalBlockItems.length > 0
         ? directionalBlockItems
         : isWaitActive
           ? ['Closed-candle entry trigger and multi-timeframe alignment remain incomplete.']
           : [];
 
-  const buyActivationTrigger = `Confirm closed M15 bullish rejection, breakout above ${supportResistance.nearestResistance ? formatRawPrice(supportResistance.nearestResistance.zoneHigh, dp) : formatRawPrice(buySrc.entryZoneMax, dp)} followed by successful retest, or SSL sweep + higher low holding above ${formatRawPrice(buySrc.invalidationLevel, dp)}.`;
-  const sellActivationTrigger = `Confirm closed M15 bearish BOS / rejection inside ${formatRawPrice(sellSrc.entryZoneMin, dp)}–${formatRawPrice(sellSrc.entryZoneMax, dp)}, BSL sweep + displacement, or break below ${supportResistance.nearestSupport ? formatRawPrice(supportResistance.nearestSupport.zoneLow, dp) : formatRawPrice(sellSrc.entryZoneMin, dp)} followed by a failed bullish retest holding below ${formatRawPrice(sellSrc.invalidationLevel, dp)}.`;
+  const buyActivationTrigger = `Confirm closed M15 bullish rejection, breakout above ${supportResistance.nearestResistance ? formatRawPrice(supportResistance.nearestResistance.zoneHigh, dp) : formatRawPrice(buySrc.entryZoneMax, dp)} followed by successful retest, or SSL sweep + higher low inside ${formatRawPrice(buySrc.entryZoneMin, dp)}–${formatRawPrice(buySrc.entryZoneMax, dp)} holding above ${formatRawPrice(buyStopCheck.invalidationLevel, dp)}.`;
+  const sellActivationTrigger = `Confirm closed M15 bearish BOS / rejection inside ${formatRawPrice(sellSrc.entryZoneMin, dp)}–${formatRawPrice(sellSrc.entryZoneMax, dp)}, BSL sweep + displacement, or break below ${supportResistance.nearestSupport ? formatRawPrice(supportResistance.nearestSupport.zoneLow, dp) : formatRawPrice(sellSrc.entryZoneMin, dp)} followed by a failed bullish retest holding below ${formatRawPrice(sellStopCheck.invalidationLevel, dp)}.`;
+
+  const trimTrailingPeriod = (s: string) => s.replace(/\.+$/, '');
+  const primaryWaitHeadline =
+    activeWaitLabels.slice(0, 3).join(', ') ||
+    (directionalBlockItems[0] ? trimTrailingPeriod(directionalBlockItems[0]) : 'Entry confirmation incomplete');
 
   const whyNoTrade = !isWaitActive
     ? `${sellStatus === 'CONFIRMED' ? 'SELL' : 'BUY'} scenario currently meets mandatory confirmation gates (keep Scenario C on standby if invalidated).`
@@ -1560,7 +2331,7 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
       ? `WAIT. ${dataWarning ?? 'Market data is insufficient or stale.'}`
       : economicNewsFilter.exposureStatus === 'BLOCKED_HIGH_RISK'
         ? `WAIT. ${economicNewsFilter.confirmationUnreliableReason ?? 'High-impact macro news event active.'} Do not chase confirmation until volatility normalizes.`
-        : `WAIT. ${activeWaitLabels.slice(0, 3).join(', ') || directionalBlockItems[0] || 'Entry confirmation incomplete'}. Price is at ${formatRawPrice(currentPrice, dp)} between ${levelToBreakOrDefend}; no confirmed closed-candle trigger justifies immediate execution.`;
+        : `WAIT. ${primaryWaitHeadline}. Price is at ${formatRawPrice(currentPrice, dp)} between ${levelToBreakOrDefend}; no confirmed closed-candle trigger inside an eligible zone justifies immediate execution.`;
 
   const waitScenario: Part6WaitScenario = Object.freeze({
     status: isWaitActive ? 'CONFIRMED' : 'WAITING',
@@ -1574,7 +2345,7 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
   });
 
   // =========================================================================
-  // SCENARIO COMPARISON (Exact 9 Criteria + Do Not Force Winner)
+  // SCENARIO COMPARISON (Exact 9 Criteria + Unified Calculated Values)
   // =========================================================================
   const statusWeight = (st: ScenarioLifecycleStatus): number =>
     st === 'CONFIRMED' ? 4 : st === 'DEVELOPING' ? 3 : st === 'WAITING' ? 2 : 0;
@@ -1603,8 +2374,8 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
     },
     {
       criteria: 'H4 structure',
-      buyValue: describeFrame('H4', h4Frame),
-      sellValue: describeFrame('H4', h4Frame),
+      buyValue: `${describeFrame('H4', h4Frame)}${dataAudit.hasHistoricalStructureSignal && dataAudit.h4SignalAgeHours !== null ? ` (${dataAudit.h4SignalAgeHours.toFixed(0)}h signal)` : ''}`,
+      sellValue: `${describeFrame('H4', h4Frame)}${dataAudit.hasHistoricalStructureSignal && dataAudit.h4SignalAgeHours !== null ? ` (${dataAudit.h4SignalAgeHours.toFixed(0)}h signal)` : ''}`,
       edge: h4HighsLows.bullishSeq ? 'BUY' : h4HighsLows.bearishSeq ? 'SELL' : 'TIE',
     },
     {
@@ -1633,19 +2404,23 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
     },
     {
       criteria: 'Entry zone',
-      buyValue: `${formatRawPrice(buySrc.entryZoneMin, dp)}–${formatRawPrice(buySrc.entryZoneMax, dp)} (Ref ${formatRawPrice(buySrc.entryReferencePrice, dp)})`,
-      sellValue: `${formatRawPrice(sellSrc.entryZoneMin, dp)}–${formatRawPrice(sellSrc.entryZoneMax, dp)} (Ref ${formatRawPrice(sellSrc.entryReferencePrice, dp)})`,
+      buyValue: `${formatRawPrice(buySrc.entryZoneMin, dp)}–${formatRawPrice(buySrc.entryZoneMax, dp)} [${buyEligibility.label}]`,
+      sellValue: `${formatRawPrice(sellSrc.entryZoneMin, dp)}–${formatRawPrice(sellSrc.entryZoneMax, dp)} [${sellEligibility.label}]`,
       edge:
-        buyNearMajorSupport && !sellNearZone ? 'BUY' : sellNearZone && !buyNearMajorSupport ? 'SELL' : 'TIE',
+        buyEligibility.isImmediatelyExecutable && !sellEligibility.isImmediatelyExecutable
+          ? 'BUY'
+          : sellEligibility.isImmediatelyExecutable && !buyEligibility.isImmediatelyExecutable
+            ? 'SELL'
+            : 'TIE',
     },
     {
       criteria: 'Stop loss',
-      buyValue: `${formatRawPrice(buySrc.stopLoss, dp)} (dist ${formatRawPrice(buySrc.riskDistancePrice, dp)})`,
-      sellValue: `${formatRawPrice(sellSrc.stopLoss, dp)} (dist ${formatRawPrice(sellSrc.riskDistancePrice, dp)})`,
+      buyValue: `${formatRawPrice(buyStopCheck.price, dp)} (dist ${formatRawPrice(buyStopCheck.distancePrice, dp)}${!buyStopCheck.isConsistent ? ' INVALID' : buySlExcessive ? ' EXCESSIVE' : ''})`,
+      sellValue: `${formatRawPrice(sellStopCheck.price, dp)} (dist ${formatRawPrice(sellStopCheck.distancePrice, dp)}${!sellStopCheck.isConsistent ? ' INVALID' : sellSlExcessive ? ' EXCESSIVE' : ''})`,
       edge:
-        !buyPosCalc.exceedsRiskLimit && sellPosCalc.exceedsRiskLimit
+        buyStopCheck.isConsistent && !buyPosCalc.exceedsRiskLimit && (!sellStopCheck.isConsistent || sellPosCalc.exceedsRiskLimit)
           ? 'BUY'
-          : !sellPosCalc.exceedsRiskLimit && buyPosCalc.exceedsRiskLimit
+          : sellStopCheck.isConsistent && !sellPosCalc.exceedsRiskLimit && (!buyStopCheck.isConsistent || buyPosCalc.exceedsRiskLimit)
             ? 'SELL'
             : 'TIE',
     },
@@ -1657,12 +2432,12 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
     },
     {
       criteria: 'Risk-to-reward',
-      buyValue: `${buySrc.riskRewardTp1.toFixed(2)}R / ${buySrc.riskRewardTp2.toFixed(2)}R${buySrc.riskRewardTp3 ? ` / ${buySrc.riskRewardTp3.toFixed(2)}R` : ''}`,
-      sellValue: `${sellSrc.riskRewardTp1.toFixed(2)}R / ${sellSrc.riskRewardTp2.toFixed(2)}R${sellSrc.riskRewardTp3 ? ` / ${sellSrc.riskRewardTp3.toFixed(2)}R` : ''}`,
+      buyValue: `${buySharedRr.rr1.toFixed(2)}R / ${(buySharedRr.rr2 ?? buySrc.riskRewardTp2).toFixed(2)}R${buySharedRr.rr3 ? ` / ${buySharedRr.rr3.toFixed(2)}R` : ''}`,
+      sellValue: `${sellSharedRr.rr1.toFixed(2)}R / ${(sellSharedRr.rr2 ?? sellSrc.riskRewardTp2).toFixed(2)}R${sellSharedRr.rr3 ? ` / ${sellSharedRr.rr3.toFixed(2)}R` : ''}`,
       edge:
-        buySrc.riskRewardTp1 > sellSrc.riskRewardTp1 + 0.15
+        buySharedRr.rr1 > sellSharedRr.rr1 + 0.15
           ? 'BUY'
-          : sellSrc.riskRewardTp1 > buySrc.riskRewardTp1 + 0.15
+          : sellSharedRr.rr1 > buySharedRr.rr1 + 0.15
             ? 'SELL'
             : 'TIE',
     },
@@ -1681,10 +2456,10 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
 
   const comparisonSummary =
     strongerScenario === 'NEUTRAL'
-      ? `Both BUY (${buyMetCount}/8 · ${buyStatus}) and SELL (${sellMetCount}/8 · ${sellStatus}) remain weak, conflicted, or unconfirmed. Capital preservation favours WAIT — neither direction earns an active edge.`
+      ? `Both BUY (${buyMetCount}/8 · ${buyStatus}) and SELL (${sellMetCount}/8 · ${sellStatus}) remain weak, conflicted, outside entry zone, or unconfirmed. Capital preservation favours WAIT — neither direction earns an active edge.`
       : strongerScenario === 'SELL'
-        ? `SELL holds stronger technical evidence (${sellMetCount}/8 · ${sellStatus}) over BUY (${buyMetCount}/8 · ${buyStatus})${sellStatus === 'CONFIRMED' ? ' and clears confirmation & risk gates.' : ', though final confirmation remains pending before entry.'}`
-        : `BUY holds stronger technical evidence (${buyMetCount}/8 · ${buyStatus}) over SELL (${sellMetCount}/8 · ${sellStatus})${buyStatus === 'CONFIRMED' ? ' and clears confirmation & risk gates.' : ', though final confirmation remains pending before entry.'}`;
+        ? `SELL holds stronger technical evidence (${sellMetCount}/8 · ${sellStatus}, ${sellSharedRr.rr1.toFixed(2)}R) over BUY (${buyMetCount}/8 · ${buyStatus}, ${buySharedRr.rr1.toFixed(2)}R)${sellStatus === 'CONFIRMED' ? ' and clears confirmation, zone eligibility & risk gates.' : ` — ${sellEligibility.label}; await entry confirmation.`}`
+        : `BUY holds stronger technical evidence (${buyMetCount}/8 · ${buyStatus}, ${buySharedRr.rr1.toFixed(2)}R) over SELL (${sellMetCount}/8 · ${sellStatus}, ${sellSharedRr.rr1.toFixed(2)}R)${buyStatus === 'CONFIRMED' ? ' and clears confirmation, zone eligibility & risk gates.' : ` — ${buyEligibility.label}; await entry confirmation.`}`;
 
   // =========================================================================
   // 8-LINE FINAL TRADING CONCLUSION (Part 6 §11 Exact Structure)
@@ -1732,18 +2507,54 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
       sellPosCalc.warning ?? buyPosCalc.warning ?? 'Configured risk limit warning active.'
     );
   } else if (!sellPosCalc.isBrokerVerified) {
-    riskWarningParts.push('Using unverified default broker contract spec until confirmed in Risk Desk.');
+    riskWarningParts.push('Unverified default broker CFD specifications — estimated lots NOT approved until confirmed in Risk Desk.');
   }
+
+  const focusScenario =
+    strongerScenario === 'BUY'
+      ? buyScenario
+      : strongerScenario === 'SELL'
+        ? sellScenario
+        : sellScenario.criteriaMetCount >= buyScenario.criteriaMetCount
+          ? sellScenario
+          : buyScenario;
+
+  const focusMinRr = focusScenario.direction === 'BUY' ? minBuyRr : minSellRr;
+  const preferredScenarioSummary =
+    strongerScenario === 'NEUTRAL'
+      ? `No confirmed edge yet (${overallMarketDirection} context); strongest conditional candidate leans ${focusScenario.direction} (${focusScenario.status}).`
+      : `${strongerScenario} scenario (${focusScenario.status}, ${focusScenario.directionalBias}) leads on structure/MTF evidence.`;
+  const entryZoneSummary =
+    strongerScenario === 'NEUTRAL'
+      ? `BUY ${formatRawPrice(buyScenario.entryZone.min, dp)}–${formatRawPrice(buyScenario.entryZone.max, dp)} (${buyScenario.entryEligibility.label}) | SELL ${formatRawPrice(sellScenario.entryZone.min, dp)}–${formatRawPrice(sellScenario.entryZone.max, dp)} (${sellScenario.entryEligibility.label})`
+      : `${focusScenario.direction} Zone: ${formatRawPrice(focusScenario.entryZone.min, dp)}–${formatRawPrice(focusScenario.entryZone.max, dp)} (${focusScenario.entryEligibility.label})`;
+  const stopLossSummary =
+    strongerScenario === 'NEUTRAL'
+      ? `BUY SL ${formatRawPrice(buyStopCheck.price, dp)} | SELL SL ${formatRawPrice(sellStopCheck.price, dp)}`
+      : `${focusScenario.direction} SL ${formatRawPrice(focusScenario.stopLoss.price, dp)} (${focusScenario.stopLoss.calculationFormula})`;
+  const targetsSummary =
+    strongerScenario === 'NEUTRAL'
+      ? `BUY TP1 ${formatRawPrice(buyScenario.takeProfits.tp1, dp)} / TP2 ${formatRawPrice(buyScenario.takeProfits.tp2, dp)} | SELL TP1 ${formatRawPrice(sellScenario.takeProfits.tp1, dp)} / TP2 ${formatRawPrice(sellScenario.takeProfits.tp2, dp)}`
+      : `${focusScenario.direction} TP1 ${formatRawPrice(focusScenario.takeProfits.tp1, dp)} · TP2 ${formatRawPrice(focusScenario.takeProfits.tp2, dp)} · TP3 ${focusScenario.takeProfits.tp3 !== null ? formatRawPrice(focusScenario.takeProfits.tp3, dp) : 'N/A'}`;
+  const riskRewardSummary =
+    strongerScenario === 'NEUTRAL'
+      ? `BUY ${buySharedRr.rr1.toFixed(2)}R / SELL ${sellSharedRr.rr1.toFixed(2)}R (Active Min BUY ${minBuyRr.toFixed(2)}R / SELL ${minSellRr.toFixed(2)}R)`
+      : `${focusScenario.direction} TP1 ${focusScenario.takeProfits.rr1.toFixed(2)}R · TP2 ${focusScenario.takeProfits.rr2.toFixed(2)}R · TP3 ${focusScenario.takeProfits.rr3 !== null ? `${focusScenario.takeProfits.rr3.toFixed(2)}R` : 'N/A'} (Min ${focusMinRr.toFixed(2)}R)`;
 
   const finalConclusion: Part6FinalConclusion = Object.freeze({
     overallMarketDirection,
     strongerScenario: strongerLabel,
-    why: `${comparisonSummary} H4=${h4Frame.status === 'LOADED' ? h4Frame.regime : marketStructure.regime}; AMD=${amd.classification.replace(/_/g, ' ')}; MTF=${multiTimeframe.disagreementAnalysis?.label ?? multiTimeframe.coverageStatus.replace(/_/g, ' ')}.`,
+    why: `${comparisonSummary} H4=${h4Frame.status === 'LOADED' ? h4Frame.regime : marketStructure.regime}${dataAudit.hasHistoricalStructureSignal && dataAudit.h4SignalAgeHours !== null ? ` (${dataAudit.h4SignalAgeHours.toFixed(0)}h old signal)` : ''}; AMD=${amd.classification.replace(/_/g, ' ')}; MTF=${multiTimeframe.disagreementAnalysis?.label ?? multiTimeframe.coverageStatus.replace(/_/g, ' ')}.`,
     buyTrigger: buyActivationTrigger,
     sellTrigger: sellActivationTrigger,
-    invalidation: `BUY invalidates below ${formatRawPrice(buySrc.invalidationLevel, dp)}; SELL invalidates above ${formatRawPrice(sellSrc.invalidationLevel, dp)}.`,
+    invalidation: `BUY invalidates below ${formatRawPrice(buyStopCheck.invalidationLevel, dp)} (SL ${formatRawPrice(buyStopCheck.price, dp)}); SELL invalidates above ${formatRawPrice(sellStopCheck.invalidationLevel, dp)} (SL ${formatRawPrice(sellStopCheck.price, dp)}).`,
     riskWarning: riskWarningParts.join(' '),
     finalAction,
+    preferredScenarioSummary,
+    entryZoneSummary,
+    stopLossSummary,
+    targetsSummary,
+    riskRewardSummary,
   });
 
   return Object.freeze({
@@ -1757,6 +2568,7 @@ export function buildPart6TradingScenarios(input: BuildPart6ScenariosInput): Par
       isStaleOrMissing,
       operationalLabel: input.operationalLabel ?? input.dataFreshnessLabel,
       warning: dataWarning,
+      audit: dataAudit,
     }),
     sellScenario,
     buyScenario,

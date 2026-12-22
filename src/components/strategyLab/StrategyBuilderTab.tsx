@@ -147,6 +147,7 @@ export function StrategyBuilderTab() {
     strategies,
     selectedStrategyId,
     setSelectedStrategyId,
+    activeDeployment,
     backtestArchive,
     paperState,
     saveNewStrategyVersion,
@@ -158,34 +159,34 @@ export function StrategyBuilderTab() {
     setBacktestSubView,
   } = useStrategyLabStore();
 
-  const activeStrategy =
+  const inspectedStrategy =
     strategies.find((s) => s.id === selectedStrategyId) ?? strategies[0];
 
-  const [name, setName] = useState(activeStrategy.name);
-  const [hypothesis, setHypothesis] = useState(activeStrategy.hypothesis);
+  const [name, setName] = useState(inspectedStrategy.name);
+  const [hypothesis, setHypothesis] = useState(inspectedStrategy.hypothesis);
   const [changelog, setChangelog] = useState('');
-  const [instrument, setInstrument] = useState(activeStrategy.instrument);
+  const [instrument, setInstrument] = useState(inspectedStrategy.instrument);
   const [primaryTimeframe, setPrimaryTimeframe] = useState<TimeframeCode>(
-    activeStrategy.primaryTimeframe
+    inspectedStrategy.primaryTimeframe
   );
   const [supportingTimeframes, setSupportingTimeframes] = useState<TimeframeCode[]>([
-    ...activeStrategy.supportingTimeframes,
+    ...inspectedStrategy.supportingTimeframes,
   ]);
-  const [rules, setRules] = useState<StrategyRulesConfig>({ ...activeStrategy.rules });
+  const [rules, setRules] = useState<StrategyRulesConfig>({ ...inspectedStrategy.rules });
   const [openHelpKey, setOpenHelpKey] = useState<string | null>(null);
   const [showGlossary, setShowGlossary] = useState(false);
   const [glossaryQuery, setGlossaryQuery] = useState('');
   const [leftPaneView, setLeftPaneView] = useState<'VERSIONS' | 'ARCHIVE'>('VERSIONS');
 
   useEffect(() => {
-    setName(activeStrategy.name);
-    setHypothesis(activeStrategy.hypothesis);
+    setName(inspectedStrategy.name);
+    setHypothesis(inspectedStrategy.hypothesis);
     setChangelog('');
-    setInstrument(activeStrategy.instrument);
-    setPrimaryTimeframe(activeStrategy.primaryTimeframe);
-    setSupportingTimeframes([...activeStrategy.supportingTimeframes]);
-    setRules({ ...activeStrategy.rules });
-  }, [activeStrategy.id]);
+    setInstrument(inspectedStrategy.instrument);
+    setPrimaryTimeframe(inspectedStrategy.primaryTimeframe);
+    setSupportingTimeframes([...inspectedStrategy.supportingTimeframes]);
+    setRules({ ...inspectedStrategy.rules });
+  }, [inspectedStrategy.id]);
 
   const filteredGlossary = useMemo(() => {
     const q = glossaryQuery.trim().toLowerCase();
@@ -230,7 +231,7 @@ export function StrategyBuilderTab() {
 
   const handleSave = (asNewFamily: boolean, runAfter = false) => {
     const saved = saveNewStrategyVersion({
-      baseStrategyId: activeStrategy.id,
+      baseStrategyId: inspectedStrategy.id,
       name,
       hypothesis,
       changelog: changelog || (asNewFamily ? 'New strategy baseline' : 'Parameter iteration'),
@@ -250,14 +251,14 @@ export function StrategyBuilderTab() {
   const builderConclusion = useMemo(
     () =>
       buildStrategyBuilderConclusion({
-        ...activeStrategy,
+        ...inspectedStrategy,
         name,
         instrument,
         primaryTimeframe,
         supportingTimeframes,
         rules,
       }),
-    [activeStrategy, name, instrument, primaryTimeframe, supportingTimeframes, rules]
+    [inspectedStrategy, name, instrument, primaryTimeframe, supportingTimeframes, rules]
   );
 
   const inputClass =
@@ -365,7 +366,8 @@ export function StrategyBuilderTab() {
           {leftPaneView === 'VERSIONS' ? (
             <div className="space-y-2 max-h-[680px] overflow-y-auto pr-0.5">
               {strategies.map((s) => {
-                const isSelected = s.id === activeStrategy.id;
+                const isSelected = s.id === inspectedStrategy.id;
+                const isDeployedControl = s.id === activeDeployment.strategyId;
                 const arch = archiveCountByStrategyId.get(s.id);
                 const isPaperArmed = paperState.enabledStrategyIds.includes(s.id);
                 const promoStatus = resolveEffectivePromotionStatus(s, paperState.enabledStrategyIds);
@@ -399,6 +401,11 @@ export function StrategyBuilderTab() {
                             {s.name}
                           </span>
                           <div className="flex items-center gap-1 shrink-0">
+                            {isDeployedControl && (
+                              <span className="text-[9px] font-mono font-extrabold px-1.5 py-0.5 rounded bg-[#00E676]/20 border border-[#00E676]/50 text-[#00E676]">
+                                ACTIVE
+                              </span>
+                            )}
                             {s.optimizationRole && s.optimizationRole !== 'CUSTOM' && (
                               <span
                                 className={`text-[9px] font-mono font-bold px-1.5 py-0.5 rounded ${
@@ -559,8 +566,11 @@ export function StrategyBuilderTab() {
                 </button>
               </div>
               <p className="text-[11px] text-[#94A3B8] mt-0.5">
-                Editing from <span className="font-mono text-[#FFD700]">{activeStrategy.version}</span> · Click any{' '}
-                <span className="text-[#11CDEF] font-mono">(i)</span> icon for plain-English BUY/SELL impact. Saving creates a new immutable version.
+                Editing research draft from <span className="font-mono text-[#FFD700]">{inspectedStrategy.version}</span> · Active Control stays{' '}
+                <span className="font-mono text-[#00E676]">
+                  {activeDeployment.strategyName} ({activeDeployment.strategyVersion})
+                </span>{' '}
+                · Click any <span className="text-[#11CDEF] font-mono">(i)</span> icon for plain-English BUY/SELL impact.
               </p>
             </div>
 

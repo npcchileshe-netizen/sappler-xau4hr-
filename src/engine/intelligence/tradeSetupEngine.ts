@@ -9,8 +9,8 @@ import type {
 } from '../../types/argon';
 import {
   calculatePositionSize,
+  computeSharedRiskReward,
   formatRawPrice,
-  validateDirectionalTradeGeometry,
 } from '../calculations';
 import { evaluateGoldNewsRelevance } from '../newsRelevanceFilter';
 import {
@@ -42,6 +42,7 @@ import {
   type WaitDiagnosis,
   type WaitRejectionReasonCode,
 } from './types';
+import type { ActiveStrategyDeploymentRecord } from '../strategyLab/types';
 
 export interface TradeSetupEngineInput {
   readonly symbol: string;
@@ -72,6 +73,8 @@ export interface TradeSetupEngineInput {
   readonly m15Candles?: ReadonlyArray<CandleStick>;
   /** Calibration mode: default 'CALIBRATED'; 'BASELINE' replays pre-calibration strict rules for backtest comparison. */
   readonly calibrationMode?: 'CALIBRATED' | 'BASELINE';
+  /** Active deployed Strategy Manager configuration governing SL buffer, targets, and R:R gates. */
+  readonly activeStrategy?: ActiveStrategyDeploymentRecord | null;
 }
 
 const ACTIVE_SHOCK_REGEX =
@@ -788,21 +791,31 @@ function buildDirectionalScenario(params: {
   let invalidationReason: string;
   let stopLoss: number;
 
+  const activeRules = input.activeStrategy?.rulesSnapshot ?? null;
+  const slBufferMult = activeRules ? activeRules.stopLossAtrBuffer : 0.35;
+  const configuredTargetR = activeRules ? activeRules.targetRMultiple : 1.6;
+  const minRrTarget = activeRules ? activeRules.minRiskReward : 0.85;
+
+  const atrSlBuffer = Math.max(safeAtr * slBufferMult, currentPrice * 0.0005);
+  const minZoneOffset = Math.max(safeAtr * 0.15, currentPrice * 0.00025);
+
   if (isBuy) {
+    const zoneFloorOutside = Math.max(0.01, entryZoneMin - minZoneOffset);
     const structuralFloor =
       confirmedSwingLow !== null && confirmedSwingLow < entryReferencePrice
-        ? Math.min(confirmedSwingLow, entryZoneMin)
-        : entryZoneMin;
+        ? Math.min(confirmedSwingLow, zoneFloorOutside)
+        : zoneFloorOutside;
     invalidationLevel = roundPrice(Math.max(0.01, Math.min(structuralFloor, entryReferencePrice - safeAtr * 0.25)), dp);
-    stopLoss = roundPrice(Math.max(0.01, Math.min(invalidationLevel - safeAtr * 0.35, entryReferencePrice - safeAtr * 0.55)), dp);
+    stopLoss = roundPrice(Math.max(0.01, Math.min(invalidationLevel - atrSlBuffer, entryReferencePrice - safeAtr * (0.2 + slBufferMult))), dp);
     invalidationReason = `Confirmed ${input.timeframe} candle close below ${formatRawPrice(invalidationLevel, dp)} breaks demand/swing low and invalidates bullish structure.`;
   } else {
+    const zoneCeilingOutside = entryZoneMax + minZoneOffset;
     const structuralCeiling =
       confirmedSwingHigh !== null && confirmedSwingHigh > entryReferencePrice
-        ? Math.max(confirmedSwingHigh, entryZoneMax)
-        : entryZoneMax;
+        ? Math.max(confirmedSwingHigh, zoneCeilingOutside)
+        : zoneCeilingOutside;
     invalidationLevel = roundPrice(Math.max(structuralCeiling, entryReferencePrice + safeAtr * 0.25), dp);
-    stopLoss = roundPrice(Math.max(invalidationLevel + safeAtr * 0.35, entryReferencePrice + safeAtr * 0.55), dp);
+    stopLoss = roundPrice(Math.max(invalidationLevel + atrSlBuffer, entryReferencePrice + safeAtr * (0.2 + slBufferMult)), dp);
     invalidationReason = `Confirmed ${input.timeframe} candle close above ${formatRawPrice(invalidationLevel, dp)} breaks supply/swing high and invalidates bearish structure.`;
   }
 
@@ -816,6 +829,10 @@ function buildDirectionalScenario(params: {
   let tp2: number;
   let tp3: number | null = null;
 
+  const targetCandidateMinDist = activeRules
+    ? slDistance * Math.max(0.85, minRrTarget * 0.75)
+    : slDistance * 0.85;
+
   if (isBuy) {
     const candidateTargets = [
       nearestRes?.zoneLow,
@@ -824,12 +841,12 @@ function buildDirectionalScenario(params: {
       liquidity.previousDay.high,
       liquidity.previousWeek.high,
     ]
-      .filter((p): p is number => typeof p === 'number' && Number.isFinite(p) && p > entryReferencePrice + slDistance * 0.85)
+      .filter((p): p is number => typeof p === 'number' && Number.isFinite(p) && p > entryReferencePrice + targetCandidateMinDist)
       .sort((a, b) => a - b);
 
-    tp1 = roundPrice(candidateTargets[0] ?? entryReferencePrice + slDistance * 1.6, dp);
+    tp1 = roundPrice(candidateTargets[0] ?? entryReferencePrice + slDistance * configuredTargetR, dp);
     const secondTarget = candidateTargets.find((p) => p >= tp1 + safeAtr * 0.55);
-    tp2 = roundPrice(secondTarget ?? Math.max(tp1 + slDistance * 0.9, entryReferencePrice + slDistance * 2.5), dp);
+    tp2 = roundPrice(secondTarget ?? Math.max(tp1 + slDistance * 0.9, entryReferencePrice + slDistance * Math.max(2.5, configuredTargetR + 0.5)), dp);
     const thirdTarget = candidateTargets.find((p) => p >= tp2 + safeAtr * 0.65);
     tp3 = roundPrice(thirdTarget ?? tp2 + slDistance * 1.0, dp);
   } else {
@@ -840,13 +857,13 @@ function buildDirectionalScenario(params: {
       liquidity.previousDay.low,
       liquidity.previousWeek.low,
     ]
-      .filter((p): p is number => typeof p === 'number' && Number.isFinite(p) && p < entryReferencePrice - slDistance * 0.85)
+      .filter((p): p is number => typeof p === 'number' && Number.isFinite(p) && p < entryReferencePrice - targetCandidateMinDist)
       .sort((a, b) => b - a);
 
-    tp1 = roundPrice(Math.max(0.01, candidateTargets[0] ?? entryReferencePrice - slDistance * 1.6), dp);
+    tp1 = roundPrice(Math.max(0.01, candidateTargets[0] ?? entryReferencePrice - slDistance * configuredTargetR), dp);
     const secondTarget = candidateTargets.find((p) => p <= tp1 - safeAtr * 0.55);
     tp2 = roundPrice(
-      Math.max(0.01, secondTarget ?? Math.min(tp1 - slDistance * 0.9, entryReferencePrice - slDistance * 2.5)),
+      Math.max(0.01, secondTarget ?? Math.min(tp1 - slDistance * 0.9, entryReferencePrice - slDistance * Math.max(2.5, configuredTargetR + 0.5))),
       dp
     );
     const thirdTarget = candidateTargets.find((p) => p <= tp2 - safeAtr * 0.65);
@@ -854,29 +871,29 @@ function buildDirectionalScenario(params: {
     tp3 = candidateTp3 < tp2 ? candidateTp3 : null;
   }
 
-  // Strictly validate geometry independently
-  const geometry = validateDirectionalTradeGeometry({
+  // Strictly validate geometry and calculate R:R from executable entry price via shared engine
+  const sharedRr = computeSharedRiskReward({
     direction,
-    entryPrice: entryReferencePrice,
+    executableEntryPrice: entryReferencePrice,
     stopLoss,
     tp1,
     tp2,
     tp3,
+    currentSpotPrice: currentPrice,
+    decimalPlaces: dp,
   });
+  const geometry = sharedRr.geometry;
 
-  const riskRewardTp1 = geometry.rr1;
-  const riskRewardTp2 = geometry.rr2 ?? Number((Math.abs(tp2 - entryReferencePrice) / slDistance).toFixed(2));
-  const riskRewardTp3 = geometry.rr3;
+  const riskRewardTp1 = sharedRr.rr1;
+  const riskRewardTp2 =
+    sharedRr.rr2 ?? Number((Math.abs(tp2 - entryReferencePrice) / slDistance).toFixed(2));
+  const riskRewardTp3 = sharedRr.rr3;
+  const riskRewardAtSpot = sharedRr.spotRr1;
 
-  // Transparent R:R computed from current spot price vs both stopLoss and invalidationLevel
-  let riskRewardAtSpot: number | null = null;
+  // Transparent R:R at invalidation level from current spot price
   let invalidationRiskRewardAtSpot: number | null = null;
   if (Number.isFinite(currentPrice) && currentPrice > 0) {
-    const spotSlRisk = isBuy ? currentPrice - stopLoss : stopLoss - currentPrice;
     const spotTp1Reward = isBuy ? tp1 - currentPrice : currentPrice - tp1;
-    if (spotSlRisk > 1e-6 && spotTp1Reward > 0) {
-      riskRewardAtSpot = Number((spotTp1Reward / spotSlRisk).toFixed(2));
-    }
     const spotInvRisk = isBuy ? currentPrice - invalidationLevel : invalidationLevel - currentPrice;
     if (spotInvRisk > 1e-6 && spotTp1Reward > 0) {
       invalidationRiskRewardAtSpot = Number((spotTp1Reward / spotInvRisk).toFixed(2));
@@ -1362,6 +1379,8 @@ function buildConfluenceChecks(params: {
   // =========================================================================
   // ESSENTIAL FACTOR 4: Risk-to-Reward & Geometry Adequacy
   // =========================================================================
+  const confluenceMinRr =
+    input.activeStrategy?.rulesSnapshot?.minRiskReward ?? (mode === 'BASELINE' ? 1.5 : 1.35);
   let rrStatus: ConfluenceCheckStatus;
   let rrDetail: string;
   if (!activeScenario.geometryValid) {
@@ -1371,14 +1390,16 @@ function buildConfluenceChecks(params: {
     rrStatus = 'FAILED';
     rrDetail = `Suboptimal entry geometry (${activeScenario.riskRewardTp1.toFixed(2)}R to TP1${activeScenario.isExtendedOrLate ? '; price extended/into barrier' : ''}).`;
   } else if (
-    activeScenario.riskRewardTp1 >= (mode === 'BASELINE' ? 1.5 : 1.35) ||
-    (activeScenario.riskRewardTp1 >= (mode === 'BASELINE' ? 1.25 : 1.15) && activeScenario.riskRewardTp2 >= 2.0)
+    activeScenario.riskRewardTp1 >= confluenceMinRr ||
+    (!input.activeStrategy &&
+      activeScenario.riskRewardTp1 >= (mode === 'BASELINE' ? 1.25 : 1.15) &&
+      activeScenario.riskRewardTp2 >= 2.0)
   ) {
     rrStatus = 'PASSED';
-    rrDetail = `Acceptable structural R:R (${activeScenario.riskRewardTp1.toFixed(2)}R to TP1, ${activeScenario.riskRewardTp2.toFixed(2)}R to TP2).`;
+    rrDetail = `Acceptable structural R:R (${activeScenario.riskRewardTp1.toFixed(2)}R to TP1 >= ${confluenceMinRr.toFixed(2)}R min, ${activeScenario.riskRewardTp2.toFixed(2)}R to TP2).`;
   } else {
     rrStatus = 'DEVELOPING';
-    rrDetail = `Marginal R:R (${activeScenario.riskRewardTp1.toFixed(2)}R to TP1); waiting for deeper pullback into zone improves reward.`;
+    rrDetail = `Marginal R:R (${activeScenario.riskRewardTp1.toFixed(2)}R vs ${confluenceMinRr.toFixed(2)}R active min); waiting for deeper pullback into zone improves reward.`;
   }
 
   // =========================================================================
@@ -1723,12 +1744,15 @@ function buildTradeRiskChecks(params: {
       id: 'ACCEPTABLE_RR',
       label: 'Acceptable Risk-to-Reward',
       status:
-        scenario.riskRewardTp1 >= 1.35 || (scenario.riskRewardTp1 >= 1.15 && scenario.riskRewardTp2 >= 2.0)
+        scenario.riskRewardTp1 >= (input.activeStrategy?.rulesSnapshot?.minRiskReward ?? 1.35) ||
+        (!input.activeStrategy &&
+          scenario.riskRewardTp1 >= 1.15 &&
+          scenario.riskRewardTp2 >= 2.0)
           ? 'PASS'
           : scenario.riskRewardTp1 >= 1.0
             ? 'CAUTION'
             : 'FAIL',
-      detail: `TP1 delivers ${scenario.riskRewardTp1.toFixed(2)}R and TP2 delivers ${scenario.riskRewardTp2.toFixed(2)}R.`,
+      detail: `TP1 delivers ${scenario.riskRewardTp1.toFixed(2)}R (active min ${(input.activeStrategy?.rulesSnapshot?.minRiskReward ?? 1.35).toFixed(2)}R) and TP2 delivers ${scenario.riskRewardTp2.toFixed(2)}R.`,
     }),
     Object.freeze({
       id: 'NOT_EXTENDED',
@@ -1862,8 +1886,9 @@ function buildWaitDiagnosis(params: {
     nearestDistAtr = bearishScenario.distFromEntryZoneAtr;
   }
 
-  const buyActivationCondition = `Bullish closed-candle rejection or BOS inside ${formatRawPrice(bullishScenario.entryZoneMin, dp)}–${formatRawPrice(bullishScenario.entryZoneMax, dp)} holding above ${formatRawPrice(bullishScenario.invalidationLevel, dp)} with >= 1.35R runway toward ${formatRawPrice(bullishScenario.tp1, dp)}.`;
-  const sellActivationCondition = `Bearish closed-candle rejection or BOS inside ${formatRawPrice(bearishScenario.entryZoneMin, dp)}–${formatRawPrice(bearishScenario.entryZoneMax, dp)} holding below ${formatRawPrice(bearishScenario.invalidationLevel, dp)} with >= 1.35R runway toward ${formatRawPrice(bearishScenario.tp1, dp)}.`;
+  const minWaitRr = input.activeStrategy?.rulesSnapshot?.minRiskReward ?? 1.35;
+  const buyActivationCondition = `Bullish closed-candle rejection or BOS inside ${formatRawPrice(bullishScenario.entryZoneMin, dp)}–${formatRawPrice(bullishScenario.entryZoneMax, dp)} holding above ${formatRawPrice(bullishScenario.invalidationLevel, dp)} with >= ${minWaitRr.toFixed(2)}R runway toward ${formatRawPrice(bullishScenario.tp1, dp)}.`;
+  const sellActivationCondition = `Bearish closed-candle rejection or BOS inside ${formatRawPrice(bearishScenario.entryZoneMin, dp)}–${formatRawPrice(bearishScenario.entryZoneMax, dp)} holding below ${formatRawPrice(bearishScenario.invalidationLevel, dp)} with >= ${minWaitRr.toFixed(2)}R runway toward ${formatRawPrice(bearishScenario.tp1, dp)}.`;
   const dualInvalidationCondition = `BUY thesis invalidates on a confirmed ${input.timeframe} close below ${formatRawPrice(bullishScenario.invalidationLevel, dp)}; SELL thesis invalidates on a confirmed ${input.timeframe} close above ${formatRawPrice(bearishScenario.invalidationLevel, dp)}.`;
 
   return Object.freeze({

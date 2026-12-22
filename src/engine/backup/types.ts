@@ -14,6 +14,8 @@ import type {
   MonitoredSurveillanceSetup,
 } from '../intelligence/types';
 import type {
+  ActiveStrategyDeploymentRecord,
+  ActiveStrategyHistoryEntry,
   ArchivedBacktestSnapshot,
   BacktestDateRangeRequest,
   ExecutionCostProfile,
@@ -61,6 +63,8 @@ export interface StrategyLabBackupData {
   backtestArchive: ArchivedBacktestSnapshot[];
   waitHorizonBars: number;
   backtestDateRange: BacktestDateRangeRequest;
+  activeDeployment?: ActiveStrategyDeploymentRecord | null;
+  deploymentHistory?: ActiveStrategyHistoryEntry[];
 }
 
 export interface PaperDeskBackupData {

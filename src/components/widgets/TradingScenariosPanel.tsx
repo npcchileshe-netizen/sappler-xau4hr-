@@ -23,6 +23,7 @@ import { buildPart6TradingScenarios } from '../../engine/intelligence/tradingSce
 import type {
   AiMarketCommentaryResponse,
   BreakoutRetestClassification,
+  EntryEligibilityStatus,
   Part6DirectionalScenario,
   Part6TradingScenariosReport,
   ScenarioLifecycleStatus,
@@ -95,6 +96,39 @@ function criterionBadge(status: 'MET' | 'PENDING' | 'FAILED' | 'UNAVAILABLE') {
   }
 }
 
+function eligibilityBadgeMeta(status: EntryEligibilityStatus): {
+  label: string;
+  cls: string;
+} {
+  switch (status) {
+    case 'PRICE_INSIDE_ENTRY_ZONE':
+      return {
+        label: 'INSIDE ENTRY ZONE',
+        cls: 'bg-[#00E676]/15 text-[#00E676] border-[#00E676]/45',
+      };
+    case 'ENTRY_ZONE_NOT_REACHED':
+      return {
+        label: 'ENTRY ZONE NOT REACHED',
+        cls: 'bg-[#11CDEF]/15 text-[#11CDEF] border-[#11CDEF]/45',
+      };
+    case 'ENTRY_ZONE_PASSED':
+      return {
+        label: 'ENTRY ZONE PASSED',
+        cls: 'bg-[#FFD700]/15 text-[#FFD700] border-[#FFD700]/45',
+      };
+    case 'RETEST_REQUIRED':
+      return {
+        label: 'RETEST REQUIRED',
+        cls: 'bg-[#FFD700]/15 text-[#FFD700] border-[#FFD700]/45',
+      };
+    default:
+      return {
+        label: 'SETUP INVALIDATED',
+        cls: 'bg-[#FF3366]/15 text-[#FF3366] border-[#FF3366]/45',
+      };
+  }
+}
+
 function renderDirectionalCard(params: {
   scenario: Part6DirectionalScenario;
   dp: number;
@@ -115,6 +149,7 @@ function renderDirectionalCard(params: {
   } = params;
   const isBuy = sc.direction === 'BUY';
   const statusMeta = statusPillMeta(sc.status);
+  const eligMeta = eligibilityBadgeMeta(sc.entryEligibility.status);
   const HeaderIcon = isBuy ? TrendingUp : TrendingDown;
   const pos = sc.positionCalculation;
 
@@ -129,7 +164,7 @@ function renderDirectionalCard(params: {
       }`}
     >
       <div className="space-y-3">
-        {/* Top Row: Scenario Title + Status + Countertrend + Confidence */}
+        {/* Top Row: Scenario Title + Status + Entry Eligibility + Countertrend */}
         <div className="flex flex-wrap items-start justify-between gap-2 pb-2.5 border-b border-[#1E293B]">
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
@@ -182,10 +217,45 @@ function renderDirectionalCard(params: {
               </span>
             )}
             <span
+              className={`px-2 py-0.5 rounded border text-[10px] font-mono font-extrabold ${eligMeta.cls}`}
+            >
+              {eligMeta.label}
+            </span>
+            <span
               className={`px-2 py-0.5 rounded border text-[10px] font-mono font-extrabold ${statusMeta.cls}`}
             >
               {statusMeta.label}
             </span>
+          </div>
+        </div>
+
+        {/* SL / Invalidation Validation Failure Notice */}
+        {!sc.stopLoss.isConsistent && (
+          <div className="rounded-lg border border-[#FF3366]/50 bg-[#FF3366]/12 px-2.5 py-2 text-[11px] text-[#FF3366]">
+            <strong>Stop-Loss Validation Error:</strong>{' '}
+            {sc.stopLoss.validationError ??
+              'Stop loss placement contradicts structural invalidation and was rejected.'}
+          </div>
+        )}
+
+        {/* Entry Eligibility & Market-Price Distance Notice */}
+        <div
+          className={`rounded-lg border px-2.5 py-1.5 text-[11px] space-y-0.5 ${
+            sc.entryEligibility.status === 'PRICE_INSIDE_ENTRY_ZONE'
+              ? 'border-[#00E676]/35 bg-[#00E676]/8 text-[#CBD5E1]'
+              : sc.entryEligibility.status === 'SETUP_INVALIDATED'
+                ? 'border-[#FF3366]/45 bg-[#FF3366]/10 text-[#FF3366]'
+                : 'border-[#FFD700]/35 bg-[#FFD700]/8 text-[#CBD5E1]'
+          }`}
+        >
+          <div className="font-mono text-[10px] font-bold uppercase tracking-wider text-[#F8FAFC]">
+            Entry Eligibility: {sc.entryEligibility.label} (Dist{' '}
+            {formatRawPrice(sc.entryEligibility.distanceFromZonePrice, dp)} /{' '}
+            {sc.entryEligibility.distanceFromZoneAtr.toFixed(2)} ATR)
+          </div>
+          <div>{sc.entryEligibility.explanation}</div>
+          <div className="text-[10px] text-[#94A3B8]">
+            Required Action: <span className="text-[#F8FAFC]">{sc.entryEligibility.requiredAction}</span>
           </div>
         </div>
 
@@ -226,16 +296,26 @@ function renderDirectionalCard(params: {
               {formatRawPrice(sc.entryZone.min, dp)}–{formatRawPrice(sc.entryZone.max, dp)}
             </span>
             <span className="block text-[10px] text-[#94A3B8]">
-              Ref {formatRawPrice(sc.entryZone.reference, dp)}
+              Exec {formatRawPrice(sc.takeProfits.executableEntryPrice, dp)} ·{' '}
+              {sc.entryEligibility.isImmediatelyExecutable
+                ? 'In Zone'
+                : sc.entryEligibility.status === 'ENTRY_ZONE_PASSED'
+                  ? 'Zone Passed'
+                  : 'Waiting Zone'}
             </span>
           </div>
 
           <div>
             <span className="text-[#64748B] block text-[10px] uppercase">Stop Loss</span>
-            <span className="text-[#FF3366] font-bold">{formatRawPrice(sc.stopLoss.price, dp)}</span>
+            <span
+              className={`font-bold ${sc.stopLoss.isConsistent ? 'text-[#FF3366]' : 'text-[#FF3366] underline'}`}
+            >
+              {formatRawPrice(sc.stopLoss.price, dp)}
+            </span>
             <span className="block text-[10px] text-[#94A3B8]">
               Dist {formatRawPrice(sc.stopLoss.distancePrice, dp)}
               {sc.stopLoss.excessiveDistance ? ' (EXCESSIVE)' : ''}
+              {!sc.stopLoss.isConsistent ? ' · INVALID' : ''}
             </span>
           </div>
 
@@ -244,8 +324,18 @@ function renderDirectionalCard(params: {
             <span className="text-[#FFD700] font-bold">
               {formatRawPrice(sc.invalidation.level, dp)}
             </span>
-            <span className="block text-[10px] text-[#94A3B8]">
-              {sc.invalidation.breached ? 'BREACHED' : 'Intact'}
+            <span
+              className={`block text-[10px] ${
+                !sc.stopLoss.isConsistent || sc.invalidation.breached
+                  ? 'text-[#FF3366]'
+                  : 'text-[#94A3B8]'
+              }`}
+            >
+              {!sc.stopLoss.isConsistent
+                ? 'SL/INV CONFLICT'
+                : sc.invalidation.breached
+                  ? 'BREACHED'
+                  : 'Intact'}
             </span>
           </div>
 
@@ -267,13 +357,15 @@ function renderDirectionalCard(params: {
             </span>
             {sc.takeProfits.spotRr1 !== null && (
               <span className="block text-[10px] text-[#94A3B8]">
-                From spot: {sc.takeProfits.spotRr1.toFixed(2)}R
+                At current spot: {sc.takeProfits.spotRr1.toFixed(2)}R
               </span>
             )}
           </div>
 
           <div>
-            <span className="text-[#64748B] block text-[10px] uppercase">Risk Sizing (Desk)</span>
+            <span className="text-[#64748B] block text-[10px] uppercase">
+              {pos.isBrokerVerified ? 'Verified Size (Desk)' : 'Est. Size (Unverified)'}
+            </span>
             <span
               className={`font-bold ${
                 pos.exceedsRiskLimit
@@ -283,10 +375,15 @@ function renderDirectionalCard(params: {
                     : 'text-[#FFD700]'
               }`}
             >
-              {pos.isCalculable ? `${pos.positionSizeLots.toFixed(2)} lots` : 'BLOCKED'}
+              {pos.isCalculable
+                ? `${pos.isBrokerVerified ? '' : '~'}${pos.positionSizeLots.toFixed(2)} lots`
+                : 'BLOCKED'}
+              {pos.isCalculable && !pos.isBrokerVerified ? ' (EST.)' : ''}
             </span>
             <span className="block text-[10px] text-[#94A3B8]">
-              Risk {pos.accountCurrency} {pos.actualRiskAtRoundedLot.toFixed(2)} ({pos.actualRiskPercent.toFixed(2)}%)
+              {!pos.isBrokerVerified
+                ? 'Not approved — verify specs in Risk Desk'
+                : `Risk ${pos.accountCurrency} ${pos.actualRiskAtRoundedLot.toFixed(2)} (${pos.actualRiskPercent.toFixed(2)}%)`}
             </span>
           </div>
         </div>
@@ -305,6 +402,12 @@ function renderDirectionalCard(params: {
           </div>
           <div className="text-[#94A3B8]">
             <strong className="text-[#CBD5E1]">Stop-Loss Reasoning:</strong> {sc.stopLoss.reasoning}
+            <span className="block text-[10px] font-mono text-[#64748B] mt-0.5">
+              SL Formula: {sc.stopLoss.calculationFormula}
+            </span>
+            <span className="block text-[10px] font-mono text-[#64748B]">
+              R:R Formula: {sc.takeProfits.calculationFormula}
+            </span>
           </div>
           <div className="text-[#94A3B8]">
             <strong className="text-[#CBD5E1]">Confirmation Required:</strong>{' '}
@@ -338,6 +441,7 @@ function renderDirectionalCard(params: {
           <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[10px]">
             <span className="text-[#94A3B8] uppercase font-bold">
               Risk &amp; Profit Projection ({pos.brokerLabel})
+              {!pos.isBrokerVerified ? ' · UNVERIFIED ESTIMATE' : ''}
             </span>
             <span className="text-[#CBD5E1] tabular-nums">
               TP1 +{formatUsd(pos.potentialProfitTp1)}
@@ -438,7 +542,7 @@ function renderDirectionalCard(params: {
       <div className="flex flex-wrap items-center gap-2 pt-3 border-t border-[#1E293B]">
         <button
           type="button"
-          disabled={!sc.sourceScenario.geometryValid}
+          disabled={!sc.sourceScenario.geometryValid || !sc.stopLoss.isConsistent}
           onClick={onAddSurveillance}
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#11CDEF]/40 bg-[#11CDEF]/10 hover:bg-[#11CDEF]/20 disabled:opacity-40 text-[#11CDEF] text-[11px] font-bold transition-colors cursor-pointer"
         >
@@ -447,12 +551,12 @@ function renderDirectionalCard(params: {
         </button>
         <button
           type="button"
-          disabled={!sc.sourceScenario.geometryValid}
+          disabled={!sc.sourceScenario.geometryValid || !sc.stopLoss.isConsistent}
           onClick={onSendToRiskDesk}
           className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-[#FFD700]/40 bg-[#FFD700]/10 hover:bg-[#FFD700]/20 disabled:opacity-40 text-[#FFD700] text-[11px] font-bold transition-colors cursor-pointer"
         >
           <Calculator className="w-3.5 h-3.5" />
-          <span>Send to Risk Desk</span>
+          <span>{pos.isBrokerVerified ? 'Send to Risk Desk' : 'Confirm Specs in Risk Desk'}</span>
         </button>
       </div>
     </article>
@@ -473,6 +577,7 @@ export function TradingScenariosPanel({
   const brokerSpecsBySymbol = useArgonStore((s) => s.brokerSpecsBySymbol);
   const trades = useArgonStore((s) => s.trades);
   const news = useArgonStore((s) => s.news);
+  const activeStrategyDeployment = useArgonStore((s) => s.activeStrategyDeployment);
   const scenarioLifecycleHistory = useArgonStore((s) => s.scenarioLifecycleHistory);
   const recomputeAnalysis = useArgonStore((s) => s.recomputeAnalysis);
   const addSetupToSurveillance = useArgonStore((s) => s.addSetupToSurveillance);
@@ -523,14 +628,15 @@ export function TradingScenariosPanel({
       amd: intel.amd,
       multiTimeframe: intel.multiTimeframe,
       tradeSetup: intel.tradeSetup,
-      d1Candles: safeCache[`${instrument.symbol}_1day`]?.candles?.slice(-60),
-      h4Candles: safeCache[`${instrument.symbol}_4h`]?.candles?.slice(-60),
-      h1Candles: safeCache[`${instrument.symbol}_1h`]?.candles?.slice(-60),
-      m15Candles: safeCache[`${instrument.symbol}_15min`]?.candles?.slice(-60),
+      d1Candles: safeCache[`${instrument.symbol}_1day`]?.candles?.slice(-120),
+      h4Candles: safeCache[`${instrument.symbol}_4h`]?.candles?.slice(-120),
+      h1Candles: safeCache[`${instrument.symbol}_1h`]?.candles?.slice(-120),
+      m15Candles: safeCache[`${instrument.symbol}_15min`]?.candles?.slice(-120),
       riskSettings,
       brokerSpec: spec,
       openTrades,
       newsItems: ensureArray(news),
+      activeStrategy: activeStrategyDeployment,
     });
   }, [
     instrument,
@@ -544,6 +650,7 @@ export function TradingScenariosPanel({
     connectionState.lastUpdatedUtc,
     riskSettings,
     news,
+    activeStrategyDeployment,
   ]);
 
   if (!scenariosReport || !instrument) {
@@ -597,6 +704,14 @@ export function TradingScenariosPanel({
             >
               {finalConclusion.finalAction}
             </span>
+            <span className="px-2 py-0.5 rounded bg-[#00E676]/10 border border-[#00E676]/40 text-[10px] font-mono text-[#CBD5E1]">
+              Strategy:{' '}
+              <strong className="text-[#00E676]">
+                {activeStrategyDeployment.strategyName} ({activeStrategyDeployment.strategyVersion})
+              </strong>{' '}
+              · Min {activeStrategyDeployment.rulesSnapshot.minRiskReward.toFixed(2)}R / Target{' '}
+              {activeStrategyDeployment.rulesSnapshot.targetRMultiple.toFixed(2)}R
+            </span>
           </div>
           <h2 className="text-sm sm:text-base font-extrabold text-[#F8FAFC]">
             Conditional Market Execution Scenarios (SELL · BUY · WAIT)
@@ -616,7 +731,7 @@ export function TradingScenariosPanel({
         </button>
       </div>
 
-      {/* Missing / Stale Data Disclosure */}
+      {/* Missing / Stale Data Disclosure & Independent D1/H4/H1/M15 Freshness Strip */}
       {scenariosReport.dataState.warning && (
         <div
           className={`rounded-lg border px-3 py-2 flex items-start gap-2 text-xs ${
@@ -627,6 +742,50 @@ export function TradingScenariosPanel({
         >
           <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
           <span>{scenariosReport.dataState.warning}</span>
+        </div>
+      )}
+
+      {scenariosReport.dataState.audit && (
+        <div className="rounded-lg border border-[#1E293B] bg-[#090D1A] px-3 py-2 flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[#64748B] font-bold uppercase tracking-wider">
+              TF Freshness:
+            </span>
+            {scenariosReport.dataState.audit.timeframeChecks.map((tfCheck) => {
+              const cls =
+                tfCheck.status === 'FRESH'
+                  ? 'border-[#00E676]/35 bg-[#00E676]/10 text-[#00E676]'
+                  : tfCheck.status === 'INCOMPLETE_BAR_PRESENT'
+                    ? 'border-[#11CDEF]/35 bg-[#11CDEF]/10 text-[#11CDEF]'
+                    : 'border-[#FF3366]/45 bg-[#FF3366]/10 text-[#FF3366]';
+              return (
+                <span
+                  key={tfCheck.timeframe}
+                  title={tfCheck.note}
+                  className={`px-1.5 py-0.5 rounded border font-bold ${cls}`}
+                >
+                  {tfCheck.timeframe}: {tfCheck.status.replace(/_/g, ' ')}
+                  {tfCheck.ageHours !== null ? ` (${tfCheck.ageHours.toFixed(1)}h)` : ''}
+                </span>
+              );
+            })}
+            {scenariosReport.dataState.audit.hasConflictingTimestamps && (
+              <span className="px-1.5 py-0.5 rounded border border-[#FF3366]/45 bg-[#FF3366]/12 text-[#FF3366] font-bold">
+                TIMESTAMPS CONFLICT
+              </span>
+            )}
+          </div>
+          {scenariosReport.dataState.audit.h4SignalAgeLabel && (
+            <span
+              className={
+                scenariosReport.dataState.audit.hasHistoricalStructureSignal
+                  ? 'text-[#FFD700] font-bold'
+                  : 'text-[#94A3B8]'
+              }
+            >
+              {scenariosReport.dataState.audit.h4SignalAgeLabel}
+            </span>
+          )}
         </div>
       )}
 
@@ -645,7 +804,12 @@ export function TradingScenariosPanel({
               sendSetupToRiskDesk(
                 sellScenario.sourceScenario,
                 finalConclusion.finalAction,
-                sellScenario.status === 'CONFIRMED' ? 'READY' : sellScenario.status === 'INVALIDATED' ? 'INVALIDATED' : 'DEVELOPING'
+                sellScenario.status === 'CONFIRMED'
+                  ? 'READY'
+                  : sellScenario.status === 'INVALIDATED'
+                    ? 'INVALIDATED'
+                    : 'DEVELOPING',
+                sellScenario.entryEligibility.status
               )
             ) {
               setActiveScreen('RISK_DESK');
@@ -666,7 +830,12 @@ export function TradingScenariosPanel({
               sendSetupToRiskDesk(
                 buyScenario.sourceScenario,
                 finalConclusion.finalAction,
-                buyScenario.status === 'CONFIRMED' ? 'READY' : buyScenario.status === 'INVALIDATED' ? 'INVALIDATED' : 'DEVELOPING'
+                buyScenario.status === 'CONFIRMED'
+                  ? 'READY'
+                  : buyScenario.status === 'INVALIDATED'
+                    ? 'INVALIDATED'
+                    : 'DEVELOPING',
+                buyScenario.entryEligibility.status
               )
             ) {
               setActiveScreen('RISK_DESK');
@@ -903,7 +1072,7 @@ export function TradingScenariosPanel({
         <dl className="grid grid-cols-1 md:grid-cols-2 gap-2.5 text-xs leading-relaxed">
           <div className="rounded-lg bg-[#111827] border border-[#1E293B] p-2.5">
             <dt className="text-[10px] font-mono font-bold uppercase text-[#94A3B8]">
-              OVERALL MARKET DIRECTION
+              1. OVERALL MARKET DIRECTION
             </dt>
             <dd
               className={`font-extrabold mt-0.5 ${
@@ -919,7 +1088,7 @@ export function TradingScenariosPanel({
           </div>
           <div className="rounded-lg bg-[#111827] border border-[#1E293B] p-2.5">
             <dt className="text-[10px] font-mono font-bold uppercase text-[#94A3B8]">
-              STRONGER SCENARIO
+              2. PREFERRED / STRONGER SCENARIO
             </dt>
             <dd
               className={`font-extrabold mt-0.5 ${
@@ -931,40 +1100,75 @@ export function TradingScenariosPanel({
               }`}
             >
               {finalConclusion.strongerScenario}
+              {finalConclusion.preferredScenarioSummary
+                ? ` — ${finalConclusion.preferredScenarioSummary}`
+                : ''}
             </dd>
           </div>
           <div className="rounded-lg bg-[#111827] border border-[#1E293B] p-2.5 md:col-span-2">
-            <dt className="text-[10px] font-mono font-bold uppercase text-[#94A3B8]">WHY</dt>
+            <dt className="text-[10px] font-mono font-bold uppercase text-[#94A3B8]">WHY (MARKET EVIDENCE)</dt>
             <dd className="text-[#F8FAFC] mt-0.5">{finalConclusion.why}</dd>
           </div>
           <div className="rounded-lg bg-[#111827] border border-[#00E676]/25 p-2.5">
             <dt className="text-[10px] font-mono font-bold uppercase text-[#00E676]">
-              BUY TRIGGER
+              3. BUY ACTIVATION CONDITION
             </dt>
             <dd className="text-[#CBD5E1] mt-0.5">{finalConclusion.buyTrigger}</dd>
           </div>
           <div className="rounded-lg bg-[#111827] border border-[#FF3366]/25 p-2.5">
             <dt className="text-[10px] font-mono font-bold uppercase text-[#FF3366]">
-              SELL TRIGGER
+              4. SELL ACTIVATION CONDITION
             </dt>
             <dd className="text-[#CBD5E1] mt-0.5">{finalConclusion.sellTrigger}</dd>
           </div>
+          {finalConclusion.entryZoneSummary && (
+            <div className="rounded-lg bg-[#111827] border border-[#1E293B] p-2.5 font-mono">
+              <dt className="text-[10px] font-bold uppercase text-[#11CDEF]">
+                5. ENTRY ZONE
+              </dt>
+              <dd className="text-[#F8FAFC] mt-0.5">{finalConclusion.entryZoneSummary}</dd>
+            </div>
+          )}
+          {finalConclusion.stopLossSummary && (
+            <div className="rounded-lg bg-[#111827] border border-[#1E293B] p-2.5 font-mono">
+              <dt className="text-[10px] font-bold uppercase text-[#FF3366]">
+                6. STOP-LOSS
+              </dt>
+              <dd className="text-[#F8FAFC] mt-0.5">{finalConclusion.stopLossSummary}</dd>
+            </div>
+          )}
+          {finalConclusion.targetsSummary && (
+            <div className="rounded-lg bg-[#111827] border border-[#1E293B] p-2.5 font-mono">
+              <dt className="text-[10px] font-bold uppercase text-[#00E676]">
+                7. TARGETS (TP1 / TP2 / TP3)
+              </dt>
+              <dd className="text-[#F8FAFC] mt-0.5">{finalConclusion.targetsSummary}</dd>
+            </div>
+          )}
+          {finalConclusion.riskRewardSummary && (
+            <div className="rounded-lg bg-[#111827] border border-[#1E293B] p-2.5 font-mono">
+              <dt className="text-[10px] font-bold uppercase text-[#11CDEF]">
+                8. RISK-TO-REWARD RATIOS
+              </dt>
+              <dd className="text-[#F8FAFC] mt-0.5">{finalConclusion.riskRewardSummary}</dd>
+            </div>
+          )}
           <div className="rounded-lg bg-[#111827] border border-[#1E293B] p-2.5">
             <dt className="text-[10px] font-mono font-bold uppercase text-[#FFD700]">
-              INVALIDATION
+              9. INVALIDATION CONDITION
             </dt>
             <dd className="text-[#CBD5E1] mt-0.5">{finalConclusion.invalidation}</dd>
           </div>
           <div className="rounded-lg bg-[#111827] border border-[#1E293B] p-2.5">
             <dt className="text-[10px] font-mono font-bold uppercase text-[#FFD700]">
-              RISK WARNING
+              10. NEWS &amp; EXECUTION RISKS
             </dt>
             <dd className="text-[#CBD5E1] mt-0.5">{finalConclusion.riskWarning}</dd>
           </div>
           <div className="rounded-lg bg-[#111827] border border-[#11CDEF]/35 p-2.5 md:col-span-2 flex flex-wrap items-center justify-between gap-2">
             <div>
               <dt className="text-[10px] font-mono font-bold uppercase text-[#11CDEF]">
-                FINAL ACTION
+                11. FINAL ACTION
               </dt>
               <dd className="font-mono font-extrabold text-sm text-[#F8FAFC] mt-0.5">
                 {finalConclusion.finalAction}

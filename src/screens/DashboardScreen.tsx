@@ -87,6 +87,7 @@ export function DashboardScreen() {
     instrumentAvailability,
     riskSettings,
     intelligenceEngineMode,
+    activeStrategyDeployment,
     setSelectedSymbol,
     setActiveScreen,
     openPlaceTradeModal,
@@ -366,7 +367,7 @@ export function DashboardScreen() {
   };
 
   return (
-    <div className="space-y-4 pb-8">
+    <div className="space-y-4 pb-8 overflow-x-hidden">
       {/* ===================================================================
           1. COMPACT MARKET STATUS HEADER
          =================================================================== */}
@@ -433,6 +434,21 @@ export function DashboardScreen() {
                   {formatZambiaCat(state.lastCandleUtc, false).replace(' CAT', '')} CAT)
                 </span>
               )}
+              <button
+                type="button"
+                onClick={() => setActiveScreen('STRATEGY_LAB')}
+                className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border border-[#00E676]/45 bg-[#00E676]/10 text-[10px] font-mono text-[#CBD5E1] hover:border-[#00E676] cursor-pointer"
+                title={`Active strategy configuration: Min ${activeStrategyDeployment.rulesSnapshot.minRiskReward.toFixed(2)}R / Target ${activeStrategyDeployment.rulesSnapshot.targetRMultiple.toFixed(2)}R · Click to open Strategy Manager`}
+              >
+                <span className="text-[#00E676] font-extrabold">ACTIVE STRATEGY:</span>
+                <strong className="text-[#F8FAFC] truncate max-w-[180px] sm:max-w-[260px]">
+                  {activeStrategyDeployment.strategyName} ({activeStrategyDeployment.strategyVersion})
+                </strong>
+                <span className="text-[#94A3B8] hidden sm:inline">
+                  · Min {activeStrategyDeployment.rulesSnapshot.minRiskReward.toFixed(2)}R / Target{' '}
+                  {activeStrategyDeployment.rulesSnapshot.targetRMultiple.toFixed(2)}R
+                </span>
+              </button>
             </div>
           </div>
 

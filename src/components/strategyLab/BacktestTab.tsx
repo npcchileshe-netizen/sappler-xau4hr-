@@ -48,6 +48,7 @@ export function BacktestTab() {
     strategies,
     selectedStrategyId,
     setSelectedStrategyId,
+    activeDeployment,
     defaultCostProfile,
     setDefaultCostProfile,
     backtestDateRange,
@@ -80,18 +81,18 @@ export function BacktestTab() {
   const [oppReasonFilter, setOppReasonFilter] = useState<string>('ALL');
   const [oppSessionFilter, setOppSessionFilter] = useState<'ALL' | TradingSessionBucket>('ALL');
 
-  const activeStrategy =
+  const inspectedStrategy =
     strategies.find((s) => s.id === selectedStrategyId) ?? strategies[0];
 
   const liveProvenance = useMemo(
     () =>
       buildDataProvenanceBundle({
-        symbol: activeStrategy.instrument,
-        primaryTimeframe: activeStrategy.primaryTimeframe,
-        requiredTimeframes: ['H4', 'H1', ...activeStrategy.supportingTimeframes],
+        symbol: inspectedStrategy.instrument,
+        primaryTimeframe: inspectedStrategy.primaryTimeframe,
+        requiredTimeframes: ['H4', 'H1', ...inspectedStrategy.supportingTimeframes],
         seriesCache: seriesCache ?? {},
       }),
-    [activeStrategy, seriesCache]
+    [inspectedStrategy, seriesCache]
   );
 
   const applyQuickRange = (daysBack: number | null) => {
@@ -117,7 +118,8 @@ export function BacktestTab() {
       startDateUtc: startDateDraft.trim() || null,
       endDateUtc: endDateDraft.trim() || null,
     };
-    const res = runBacktestForStrategy(activeStrategy.id, costDraft, range);
+    setBacktestDateRange(range);
+    const res = runBacktestForStrategy(inspectedStrategy.id, costDraft, range);
     setSelectedTradeId(res?.trades[0]?.id ?? null);
     setSelectedOppId(res?.opportunityLifecycle[0]?.id ?? null);
   };
@@ -181,11 +183,17 @@ export function BacktestTab() {
             <h2 className="text-sm font-extrabold text-[#F8FAFC] mt-0.5">
               Chronological Historical Backtest &amp; Period Controls
             </h2>
+            <p className="text-[11px] font-mono text-[#94A3B8] mt-0.5">
+              Research Backtest Selector only — Active Strategy remains{' '}
+              <strong className="text-[#00E676]">
+                {activeDeployment.strategyName} ({activeDeployment.strategyVersion})
+              </strong>
+            </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto min-w-0 max-w-full">
             <select
-              value={activeStrategy.id}
+              value={inspectedStrategy.id}
               onChange={(e) => setSelectedStrategyId(e.target.value)}
               className="rounded-lg bg-[#090D1A] border border-[#283548] px-3 py-1.5 text-xs font-semibold text-[#F8FAFC] w-full sm:w-auto sm:max-w-[340px] max-w-full min-w-0 truncate"
             >
@@ -424,7 +432,7 @@ export function BacktestTab() {
             <p className="text-xs text-[#94A3B8] max-w-xl mx-auto leading-relaxed">
               Click <span className="text-[#F8FAFC] font-semibold">Run Backtest</span> above to evaluate{' '}
               <span className="font-mono text-[#11CDEF]">
-                {activeStrategy.name} ({activeStrategy.version})
+                {inspectedStrategy.name} ({inspectedStrategy.version})
               </span>{' '}
               chronologically with zero look-ahead bias, deduplicated opportunity tracking, and Standard ECN execution costs.
             </p>

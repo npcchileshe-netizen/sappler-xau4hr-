@@ -955,8 +955,55 @@ export interface JournalEntry {
   readonly screenshots: ReadonlyArray<JournalScreenshot>;
 }
 
+export type StrategyGovernanceStage =
+  | 'EXPERIMENTAL'
+  | 'BACKTESTED'
+  | 'VALIDATED'
+  | 'APPROVED'
+  | 'ACTIVE_DEPLOYED'
+  | 'FAILED_RESEARCH_ONLY'
+  | 'REJECTED';
+
+export interface ActiveStrategyValidationSummary {
+  readonly oosExpectancyR: number | null;
+  readonly oosProfitFactor: number | null;
+  readonly oosTradesCount: number | null;
+  readonly maxDrawdownPct: number | null;
+  readonly walkForwardPositiveFolds: number | null;
+  readonly walkForwardTotalFolds: number | null;
+  readonly paperClosedTrades: number | null;
+  readonly paperExpectancyR: number | null;
+}
+
+export interface ActiveStrategyDeploymentRecord {
+  readonly deploymentId: string;
+  readonly strategyId: string;
+  readonly strategyFamilyId: string;
+  readonly strategyName: string;
+  readonly strategyVersion: string;
+  readonly rulesSnapshot: StrategyRulesConfig;
+  readonly activatedAtUtc: string;
+  readonly activatedBy:
+    | 'SYSTEM_DEFAULT_CONTROL'
+    | 'MANUAL_USER_CONFIRMATION'
+    | 'MANUAL_ROLLBACK';
+  readonly activationNote: string;
+  readonly isDefaultV0Control: boolean;
+  readonly validationPassed: boolean;
+  readonly validationSummary: ActiveStrategyValidationSummary;
+  readonly previousDeploymentId: string | null;
+}
+
+export interface ActiveStrategyHistoryEntry {
+  readonly deployment: ActiveStrategyDeploymentRecord;
+  readonly supersededAtUtc: string;
+  readonly supersededByDeploymentId: string | null;
+  readonly supersededByName: string | null;
+  readonly supersededReason: string;
+}
+
 export interface StrategyLabBackupEnvelope {
-  readonly schemaVersion: 1 | 2;
+  readonly schemaVersion: 1 | 2 | 3;
   readonly exportedAtUtc: string;
   readonly app: 'XAU4HR_STRATEGY_LAB';
   readonly strategies: ReadonlyArray<StrategyVersion>;
@@ -964,4 +1011,6 @@ export interface StrategyLabBackupEnvelope {
   readonly journalEntries: ReadonlyArray<JournalEntry>;
   readonly defaultCostProfile: ExecutionCostProfile;
   readonly backtestArchive?: ReadonlyArray<ArchivedBacktestSnapshot>;
+  readonly activeDeployment?: ActiveStrategyDeploymentRecord | null;
+  readonly deploymentHistory?: ReadonlyArray<ActiveStrategyHistoryEntry>;
 }

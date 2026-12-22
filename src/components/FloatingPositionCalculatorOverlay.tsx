@@ -36,6 +36,7 @@ export function FloatingPositionCalculatorOverlay() {
     predefinedSR,
     riskSettings,
     brokerSpecsBySymbol,
+    activeStrategyDeployment,
     trades,
     updateRiskSettings,
     floatingCalcOpen,
@@ -107,10 +108,11 @@ export function FloatingPositionCalculatorOverlay() {
     direction === 'BUY'
       ? Math.max(0.0001, instrument.currentPrice - slDistancePrice)
       : instrument.currentPrice + slDistancePrice;
+  const activeTargetR = activeStrategyDeployment?.rulesSnapshot?.targetRMultiple || 2;
   const tp2Price =
     direction === 'BUY'
-      ? instrument.currentPrice + 2 * slDistancePrice
-      : Math.max(0.0001, instrument.currentPrice - 2 * slDistancePrice);
+      ? instrument.currentPrice + activeTargetR * slDistancePrice
+      : Math.max(0.0001, instrument.currentPrice - activeTargetR * slDistancePrice);
 
   const brokerSpec = useMemo(
     () =>
@@ -403,12 +405,18 @@ export function FloatingPositionCalculatorOverlay() {
                 <div className="flex items-end justify-between gap-3">
                   <div>
                     <div className="text-[10px] font-bold uppercase tracking-wider text-[#64748B]">
-                      Recommended Position Size ({riskSettings.riskPercent.toFixed(2)}% Risk)
+                      {brokerSpec.verifiedByUser
+                        ? `Verified Simulation Size (${riskSettings.riskPercent.toFixed(2)}% Risk)`
+                        : `Estimated Size — Unverified Broker Spec (${riskSettings.riskPercent.toFixed(2)}% Risk)`}
                     </div>
-                    <div className="text-2xl sm:text-3xl font-mono font-extrabold text-[#00E676] tabular-nums">
-                      {calc.isCalculable ? calc.roundedLotSize.toFixed(2) : '—'}{' '}
+                    <div
+                      className={`text-2xl sm:text-3xl font-mono font-extrabold tabular-nums ${
+                        brokerSpec.verifiedByUser ? 'text-[#00E676]' : 'text-[#FFD700]'
+                      }`}
+                    >
+                      {calc.isCalculable ? `${brokerSpec.verifiedByUser ? '' : '~'}${calc.roundedLotSize.toFixed(2)}` : '—'}{' '}
                       <span className="text-xs font-sans font-bold text-[#94A3B8]">
-                        Standard Lots
+                        Standard Lots {brokerSpec.verifiedByUser ? '' : '(Est.)'}
                       </span>
                     </div>
                   </div>
@@ -669,14 +677,16 @@ export function FloatingPositionCalculatorOverlay() {
                   </div>
                 </div>
                 <div>
-                  <div className="text-[10px] font-bold uppercase text-[#64748B]">1:2 TP Price</div>
+                  <div className="text-[10px] font-bold uppercase text-[#64748B]">
+                    1:{activeTargetR.toFixed(2)} TP Price
+                  </div>
                   <div className="text-xs font-mono font-extrabold text-[#00E676]">
                     {formatRawPrice(tp2Price, instrument.decimalPlaces)}
                   </div>
                 </div>
                 <div>
                   <div className="text-[10px] font-bold uppercase text-[#64748B]">
-                    Reward (1:2)
+                    Reward (1:{activeTargetR.toFixed(2)})
                   </div>
                   <div className="text-xs font-mono font-extrabold text-[#00E676] tabular-nums">
                     +{formatUsd(calc.rewardTp1Usd)}
@@ -700,8 +710,9 @@ export function FloatingPositionCalculatorOverlay() {
               </button>
               <button
                 type="button"
-                disabled={!calc.isCalculable}
+                disabled={!calc.isCalculable || !brokerSpec.verifiedByUser}
                 onClick={() => {
+                  if (!brokerSpec.verifiedByUser) return;
                   setFloatingCalcOpen(false);
                   openPlaceTradeModal({
                     symbol: instrument.symbol,
@@ -717,7 +728,9 @@ export function FloatingPositionCalculatorOverlay() {
                     : 'bg-[#FF3366] text-white hover:bg-[#EB2A5B]'
                 }`}
               >
-                Trade {calc.roundedLotSize.toFixed(2)} Lots
+                {brokerSpec.verifiedByUser
+                  ? `Trade ${calc.roundedLotSize.toFixed(2)} Lots`
+                  : 'Confirm Specs in Risk Desk'}
               </button>
             </div>
           </div>

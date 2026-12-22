@@ -24,7 +24,10 @@ export const DEFAULT_ECN_COST_PROFILE: ExecutionCostProfile = {
 };
 
 export const EXPERIMENT_001_STRATEGY_ID = 'strat_exp_001_v1_0';
+export const V0_BASELINE_STRATEGY_ID = EXPERIMENT_001_STRATEGY_ID;
 export const EXPERIMENT_001_FAMILY_ID = 'family_exp_001';
+export const EXPERIMENT_001_RESEARCH_CONTROL_ID = 'strat_exp_001_research_control';
+export const EXPERIMENT_002_REGIME_SELECTIVE_ID = 'strat_exp_002_regime_v1_3';
 export const EXPERIMENT_001_OPT_A_ID = 'strat_exp_001_opt_a_m15';
 export const EXPERIMENT_001_OPT_B_ID = 'strat_exp_001_opt_b_sr';
 export const EXPERIMENT_001_OPT_C_ID = 'strat_exp_001_opt_c_combined';
@@ -38,7 +41,7 @@ export function createExperiment001Preset(): StrategyVersion {
   return {
     id: EXPERIMENT_001_STRATEGY_ID,
     strategyFamilyId: EXPERIMENT_001_FAMILY_ID,
-    name: 'Experiment 001 – H4 Trend + H1 Sweep + M15 BOS',
+    name: 'V0 – Baseline Control (H4 Trend + H1 Sweep + M15 BOS)',
     version: 'v1.0',
     isPreset: true,
     optimizationRole: 'BASELINE',

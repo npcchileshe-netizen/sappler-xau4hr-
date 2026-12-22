@@ -50,6 +50,7 @@ export function AnalyticsScreen() {
     instrumentAvailability,
     riskSettings,
     intelligenceEngineMode,
+    activeStrategyDeployment,
     setSelectedSymbol,
     setSelectedTimeframe,
     setActiveScreen,
@@ -202,6 +203,16 @@ export function AnalyticsScreen() {
               <p className="text-[11px] font-mono text-[#64748B]">
                 Narratives, indicator readiness, detailed AMD, multi-timeframe matrix &amp; technical evidence audits
               </p>
+              <div className="mt-1 inline-flex flex-wrap items-center gap-1.5 rounded border border-[#00E676]/40 bg-[#00E676]/10 px-2 py-0.5 text-[10px] font-mono text-[#CBD5E1]">
+                <span className="text-[#00E676] font-extrabold">ACTIVE STRATEGY:</span>
+                <strong className="text-[#F8FAFC]">
+                  {activeStrategyDeployment.strategyName} ({activeStrategyDeployment.strategyVersion})
+                </strong>
+                <span className="text-[#94A3B8]">
+                  · Min {activeStrategyDeployment.rulesSnapshot.minRiskReward.toFixed(2)}R / Target{' '}
+                  {activeStrategyDeployment.rulesSnapshot.targetRMultiple.toFixed(2)}R
+                </span>
+              </div>
             </div>
           </div>
 

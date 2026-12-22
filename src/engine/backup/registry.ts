@@ -33,7 +33,10 @@ import {
   STRATEGY_LAB_STORAGE_KEY,
   saveStrategyLabStorage,
 } from '../strategyLab/storage';
+import { normalizeDeploymentState } from '../strategyLab/strategyManager';
 import type {
+  ActiveStrategyDeploymentRecord,
+  ActiveStrategyHistoryEntry,
   ArchivedBacktestSnapshot,
   ExecutionCostProfile,
   JournalEntry,
@@ -215,26 +218,35 @@ const strategyLabDescriptor: BackupModuleDescriptor<StrategyLabBackupData> = {
     'Saved strategies, Strategy Builder rules, backtest archives, ECN cost profile, Strategy Lab paper ledger, and trading research journal.',
   storageKeys: [STRATEGY_LAB_STORAGE_KEY],
   order: 1,
-  exportData: (ctx) => ({
-    strategies: [...ctx.strategyLabState.strategies],
-    selectedStrategyId: ctx.strategyLabState.selectedStrategyId,
-    paperState: {
-      ...ctx.strategyLabState.paperState,
-      enabledStrategyIds: [...ctx.strategyLabState.paperState.enabledStrategyIds],
-      openPositions: [...ctx.strategyLabState.paperState.openPositions],
-      closedTrades: [...ctx.strategyLabState.paperState.closedTrades],
-      rejectedSignals: [...ctx.strategyLabState.paperState.rejectedSignals],
-      signalLog: [...ctx.strategyLabState.paperState.signalLog],
-    },
-    journalEntries: [...ctx.strategyLabState.journalEntries],
-    defaultCostProfile: { ...ctx.strategyLabState.defaultCostProfile },
-    backtestArchive: [...ctx.strategyLabState.backtestArchive].slice(
-      0,
-      MAX_ARCHIVED_BACKTEST_SNAPSHOTS
-    ),
-    waitHorizonBars: ctx.strategyLabState.waitHorizonBars,
-    backtestDateRange: { ...ctx.strategyLabState.backtestDateRange },
-  }),
+  exportData: (ctx) => {
+    const normalizedDeploy = normalizeDeploymentState({
+      strategies: ctx.strategyLabState.strategies,
+      activeDeployment: ctx.strategyLabState.activeDeployment ?? null,
+      deploymentHistory: ctx.strategyLabState.deploymentHistory ?? null,
+    });
+    return {
+      strategies: [...ctx.strategyLabState.strategies],
+      selectedStrategyId: ctx.strategyLabState.selectedStrategyId,
+      paperState: {
+        ...ctx.strategyLabState.paperState,
+        enabledStrategyIds: [...ctx.strategyLabState.paperState.enabledStrategyIds],
+        openPositions: [...ctx.strategyLabState.paperState.openPositions],
+        closedTrades: [...ctx.strategyLabState.paperState.closedTrades],
+        rejectedSignals: [...ctx.strategyLabState.paperState.rejectedSignals],
+        signalLog: [...ctx.strategyLabState.paperState.signalLog],
+      },
+      journalEntries: [...ctx.strategyLabState.journalEntries],
+      defaultCostProfile: { ...ctx.strategyLabState.defaultCostProfile },
+      backtestArchive: [...ctx.strategyLabState.backtestArchive].slice(
+        0,
+        MAX_ARCHIVED_BACKTEST_SNAPSHOTS
+      ),
+      waitHorizonBars: ctx.strategyLabState.waitHorizonBars,
+      backtestDateRange: { ...ctx.strategyLabState.backtestDateRange },
+      activeDeployment: normalizedDeploy.activeDeployment,
+      deploymentHistory: normalizedDeploy.deploymentHistory,
+    };
+  },
   validateData: (raw) => {
     if (!isPlainObject(raw)) {
       return { valid: false, error: 'Strategy Lab payload must be an object.' };
@@ -312,6 +324,11 @@ const strategyLabDescriptor: BackupModuleDescriptor<StrategyLabBackupData> = {
       startDateUtc: typeof rawRange.startDateUtc === 'string' ? rawRange.startDateUtc : null,
       endDateUtc: typeof rawRange.endDateUtc === 'string' ? rawRange.endDateUtc : null,
     };
+    const normalizedDeploy = normalizeDeploymentState({
+      strategies,
+      activeDeployment: (raw.activeDeployment as ActiveStrategyDeploymentRecord | null | undefined) ?? null,
+      deploymentHistory: (raw.deploymentHistory as ActiveStrategyHistoryEntry[] | undefined) ?? null,
+    });
 
     return {
       valid: true,
@@ -327,6 +344,8 @@ const strategyLabDescriptor: BackupModuleDescriptor<StrategyLabBackupData> = {
         ),
         waitHorizonBars,
         backtestDateRange,
+        activeDeployment: normalizedDeploy.activeDeployment,
+        deploymentHistory: normalizedDeploy.deploymentHistory,
       },
     };
   },
@@ -489,6 +508,18 @@ const strategyLabDescriptor: BackupModuleDescriptor<StrategyLabBackupData> = {
                 : incoming.paperState.currentEquity,
           };
 
+    const normalizedDeploy = normalizeDeploymentState({
+      strategies: mergedStrategies,
+      activeDeployment:
+        mode === 'MERGE_SKIP_DUPLICATES'
+          ? (current.activeDeployment ?? incoming.activeDeployment ?? null)
+          : (incoming.activeDeployment ?? current.activeDeployment ?? null),
+      deploymentHistory:
+        mode === 'MERGE_SKIP_DUPLICATES'
+          ? (current.deploymentHistory ?? [])
+          : (incoming.deploymentHistory ?? current.deploymentHistory ?? []),
+    });
+
     const nextLabState: StrategyLabBackupData = {
       strategies: mergedStrategies,
       selectedStrategyId:
@@ -508,6 +539,8 @@ const strategyLabDescriptor: BackupModuleDescriptor<StrategyLabBackupData> = {
         mode === 'MERGE_SKIP_DUPLICATES'
           ? current.backtestDateRange
           : incoming.backtestDateRange,
+      activeDeployment: normalizedDeploy.activeDeployment,
+      deploymentHistory: normalizedDeploy.deploymentHistory,
     };
 
     if (ctx.storage) {
@@ -517,6 +550,8 @@ const strategyLabDescriptor: BackupModuleDescriptor<StrategyLabBackupData> = {
         journalEntries: nextLabState.journalEntries,
         defaultCostProfile: nextLabState.defaultCostProfile,
         backtestArchive: nextLabState.backtestArchive,
+        activeDeployment: nextLabState.activeDeployment,
+        deploymentHistory: nextLabState.deploymentHistory,
       });
       ctx.storage.setItem(STRATEGY_LAB_STORAGE_KEY, serialized);
     } else {
@@ -526,6 +561,8 @@ const strategyLabDescriptor: BackupModuleDescriptor<StrategyLabBackupData> = {
         journalEntries: nextLabState.journalEntries,
         defaultCostProfile: nextLabState.defaultCostProfile,
         backtestArchive: nextLabState.backtestArchive,
+        activeDeployment: nextLabState.activeDeployment,
+        deploymentHistory: nextLabState.deploymentHistory,
       });
     }
 

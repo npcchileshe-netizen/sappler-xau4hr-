@@ -325,6 +325,92 @@ export function validateDirectionalTradeGeometry(params: {
   });
 }
 
+export interface SharedRiskRewardSummary {
+  readonly geometry: DirectionalTradeGeometryCheck;
+  readonly executableEntryPrice: number;
+  readonly riskDistancePrice: number;
+  readonly rewardTp1DistancePrice: number;
+  readonly rewardTp2DistancePrice: number | null;
+  readonly rewardTp3DistancePrice: number | null;
+  readonly rr1: number;
+  readonly rr2: number | null;
+  readonly rr3: number | null;
+  readonly spotRr1: number | null;
+  readonly calculationFormula: string;
+}
+
+/**
+ * Single source of truth for Reward-to-Risk calculation across Scenario Cards,
+ * Comparison Table, WAIT Gates, Final Conclusion, and Risk Desk Transfer.
+ * Always computes R:R strictly from the proposed executable entry price, stop loss, and target.
+ */
+export function computeSharedRiskReward(params: {
+  readonly direction: PositionType;
+  readonly executableEntryPrice: number;
+  readonly stopLoss: number;
+  readonly tp1: number;
+  readonly tp2?: number | null;
+  readonly tp3?: number | null;
+  readonly currentSpotPrice?: number | null;
+  readonly decimalPlaces?: number;
+}): SharedRiskRewardSummary {
+  const {
+    direction,
+    executableEntryPrice,
+    stopLoss,
+    tp1,
+    tp2 = null,
+    tp3 = null,
+    currentSpotPrice = null,
+    decimalPlaces = 2,
+  } = params;
+  const isBuy = direction === 'BUY';
+
+  const geometry = validateDirectionalTradeGeometry({
+    direction,
+    entryPrice: executableEntryPrice,
+    stopLoss,
+    tp1,
+    tp2,
+    tp3,
+  });
+
+  let spotRr1: number | null = null;
+  if (
+    typeof currentSpotPrice === 'number' &&
+    Number.isFinite(currentSpotPrice) &&
+    currentSpotPrice > 0
+  ) {
+    const spotRisk = isBuy ? currentSpotPrice - stopLoss : stopLoss - currentSpotPrice;
+    const spotReward = isBuy ? tp1 - currentSpotPrice : currentSpotPrice - tp1;
+    if (spotRisk > 1e-6 && spotReward > 0) {
+      spotRr1 = Number((spotReward / spotRisk).toFixed(2));
+    }
+  }
+
+  const dp = Math.max(0, Math.min(6, Math.floor(decimalPlaces)));
+  const entryStr = Number.isFinite(executableEntryPrice) ? executableEntryPrice.toFixed(dp) : '—';
+  const slStr = Number.isFinite(stopLoss) ? stopLoss.toFixed(dp) : '—';
+  const tp1Str = Number.isFinite(tp1) ? tp1.toFixed(dp) : '—';
+  const calculationFormula = geometry.valid
+    ? `|TP1 ${tp1Str} − Entry ${entryStr}| (${geometry.rewardTp1Distance.toFixed(dp)}) / |SL ${slStr} − Entry ${entryStr}| (${geometry.riskDistance.toFixed(dp)}) = ${geometry.rr1.toFixed(2)}R`
+    : `Invalid geometry: ${geometry.errors[0] ?? 'check Entry / SL / TP ordering'}`;
+
+  return Object.freeze({
+    geometry,
+    executableEntryPrice,
+    riskDistancePrice: geometry.riskDistance,
+    rewardTp1DistancePrice: geometry.rewardTp1Distance,
+    rewardTp2DistancePrice: geometry.rewardTp2Distance,
+    rewardTp3DistancePrice: geometry.rewardTp3Distance,
+    rr1: geometry.rr1,
+    rr2: geometry.rr2,
+    rr3: geometry.rr3,
+    spotRr1,
+    calculationFormula,
+  });
+}
+
 export interface BrokerSpecDefaults {
   readonly symbol: string;
   readonly brokerLabel: string;
@@ -584,7 +670,7 @@ export function calculateVerifiedPositionSize(params: {
   });
 
   const unverifiedWarning = !brokerSpec.verifiedByUser
-    ? `Unverified Broker Spec (${brokerSpec.brokerLabel}): Confirm contract size (${brokerSpec.contractSize ?? '—'}), tick size (${brokerSpec.tickSize ?? '—'}), tick value (${brokerSpec.tickValue ?? '—'}), and lot step (${brokerSpec.lotStep ?? '—'}) against your broker's ${brokerSpec.symbol} specification before treating lot size as safe.`
+    ? `Unverified Broker Spec (${brokerSpec.brokerLabel}): Confirm contract size (${brokerSpec.contractSize ?? '—'}), tick size (${brokerSpec.tickSize ?? '—'}), tick value (${brokerSpec.tickValue ?? '—'}), and lot step (${brokerSpec.lotStep ?? '—'}) against your broker's ${brokerSpec.symbol} specification in Risk Desk before approving trade size.`
     : null;
 
   if (missingFields.length > 0 || !geom.valid) {

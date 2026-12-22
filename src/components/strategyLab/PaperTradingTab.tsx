@@ -27,6 +27,7 @@ export function PaperTradingTab() {
   const {
     strategies,
     selectedStrategyId,
+    activeDeployment,
     paperState,
     lastBacktestResult,
     backtestArchive,
@@ -105,6 +106,22 @@ export function PaperTradingTab() {
               Live Verified Market Data Forward Testing
             </h2>
             <p className="text-xs text-[#94A3B8] mt-0.5">{PAPER_TRADING_DISCLAIMER}</p>
+            <div className="mt-2 inline-flex flex-wrap items-center gap-2 rounded-lg border border-[#00E676]/45 bg-[#00E676]/10 px-2.5 py-1 text-[11px] font-mono text-[#CBD5E1]">
+              <span className="font-extrabold text-[#00E676]">ACTIVE PAPER CONTROL:</span>
+              <strong className="text-[#F8FAFC]">
+                {activeDeployment.strategyName} ({activeDeployment.strategyVersion})
+              </strong>
+              <span className="text-[#94A3B8]">
+                · Min {activeDeployment.rulesSnapshot.minRiskReward.toFixed(2)}R / Target {activeDeployment.rulesSnapshot.targetRMultiple.toFixed(2)}R
+              </span>
+              <button
+                type="button"
+                onClick={() => setActiveTab('MANAGER')}
+                className="text-[#11CDEF] hover:underline font-bold cursor-pointer"
+              >
+                Manage Deployment →
+              </button>
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">

@@ -38,11 +38,16 @@ function buildCacheKey(input: XauAnalysisInput, context: AnalysisContextMeta): s
   const specSig = input.brokerSpec
     ? `${input.brokerSpec.verifiedByUser}:${input.brokerSpec.contractSize ?? ''}:${input.brokerSpec.tickValue ?? ''}:${input.brokerSpec.updatedAtUtc}`
     : 'nospec';
+  const strategySig =
+    input.activeStrategy && 'deploymentId' in input.activeStrategy
+      ? `${input.activeStrategy.deploymentId}:${input.activeStrategy.strategyId}:${input.activeStrategy.strategyVersion}:${input.activeStrategy.rulesSnapshot.minRiskReward}:${input.activeStrategy.rulesSnapshot.targetRMultiple}:${input.activeStrategy.rulesSnapshot.emaFastPeriod}/${input.activeStrategy.rulesSnapshot.emaSlowPeriod}:${input.activeStrategy.rulesSnapshot.stopLossAtrBuffer}`
+      : context.activeStrategySignature ?? 'v0_default';
   const openCount = Array.isArray(input.openTrades) ? input.openTrades.length : 0;
   return [
     context.parameterVersion || ANALYTICAL_PARAMETER_VERSION,
     context.manualLevelsVersion,
     context.newsDataVersion,
+    strategySig,
     input.engineMode ?? 'SHADOW',
     context.symbol,
     context.timeframe,

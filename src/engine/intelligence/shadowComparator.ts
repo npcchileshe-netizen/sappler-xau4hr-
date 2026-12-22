@@ -48,6 +48,12 @@ export function isWorkerResponseContextValid(
   ) {
     return false;
   }
+  if (
+    expected.activeStrategySignature !== undefined &&
+    expected.activeStrategySignature !== actual.activeStrategySignature
+  ) {
+    return false;
+  }
   return (
     expected.requestId === actual.requestId &&
     expected.symbol === actual.symbol &&

@@ -8,6 +8,7 @@ import {
   History,
   Radio,
   RefreshCw,
+  ShieldCheck,
   Sliders,
   Upload,
 } from 'lucide-react';
@@ -17,6 +18,7 @@ import {
   type StrategyLabPrimaryTab,
 } from '../store/useStrategyLabStore';
 import { buildDataProvenanceBundle } from '../engine/strategyLab/evaluator';
+import { StrategyManagerTab } from '../components/strategyLab/StrategyManagerTab';
 import { StrategyBuilderTab } from '../components/strategyLab/StrategyBuilderTab';
 import { BacktestTab } from '../components/strategyLab/BacktestTab';
 import { PaperTradingTab } from '../components/strategyLab/PaperTradingTab';
@@ -40,6 +42,7 @@ const PRIMARY_TABS: Array<{
   shortLabel: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
+  { id: 'MANAGER', label: 'Strategy Manager', shortLabel: 'Manager', icon: ShieldCheck },
   { id: 'BUILDER', label: 'Builder', shortLabel: 'Builder', icon: Sliders },
   { id: 'BACKTEST', label: 'Backtest', shortLabel: 'Backtest', icon: History },
   { id: 'PAPER', label: 'Paper Desk', shortLabel: 'Paper', icon: Radio },
@@ -67,6 +70,7 @@ export function StrategyLabScreen() {
     setActiveTab,
     strategies,
     selectedStrategyId,
+    activeDeployment,
     backtestArchive,
     lastBacktestResult,
     lastRuleEffectivenessReport,
@@ -82,46 +86,46 @@ export function StrategyLabScreen() {
 
   const importInputRef = useRef<HTMLInputElement>(null);
 
-  const activeStrategy =
+  const inspectedStrategy =
     strategies.find((s) => s.id === selectedStrategyId) ?? strategies[0];
 
   const requiredTfs: TimeframeCode[] = useMemo(() => {
-    const base: TimeframeCode[] = ['H4', 'H1', activeStrategy.primaryTimeframe];
-    for (const tf of activeStrategy.supportingTimeframes) {
+    const base: TimeframeCode[] = ['H4', 'H1', inspectedStrategy.primaryTimeframe];
+    for (const tf of inspectedStrategy.supportingTimeframes) {
       if (!base.includes(tf)) base.push(tf);
     }
     return base;
-  }, [activeStrategy]);
+  }, [inspectedStrategy]);
 
   const provenance = useMemo(
     () =>
       buildDataProvenanceBundle({
-        symbol: activeStrategy.instrument,
-        primaryTimeframe: activeStrategy.primaryTimeframe,
+        symbol: inspectedStrategy.instrument,
+        primaryTimeframe: inspectedStrategy.primaryTimeframe,
         requiredTimeframes: requiredTfs,
         seriesCache: seriesCache ?? {},
       }),
-    [activeStrategy.instrument, activeStrategy.primaryTimeframe, requiredTfs, seriesCache]
+    [inspectedStrategy.instrument, inspectedStrategy.primaryTimeframe, requiredTfs, seriesCache]
   );
 
   const derivedStatus: StrategyLifecycleStatus = useMemo(() => {
-    if (activeStrategy.status === 'ARCHIVED') return 'ARCHIVED';
-    if (paperState.enabledStrategyIds.includes(activeStrategy.id)) return 'PAPER_TESTING';
+    if (inspectedStrategy.status === 'ARCHIVED') return 'ARCHIVED';
+    if (paperState.enabledStrategyIds.includes(inspectedStrategy.id)) return 'PAPER_TESTING';
     if (
-      activeStrategy.status === 'BACKTESTED' ||
-      backtestArchive.some((run) => run.strategyId === activeStrategy.id)
+      inspectedStrategy.status === 'BACKTESTED' ||
+      backtestArchive.some((run) => run.strategyId === inspectedStrategy.id)
     ) {
       return 'BACKTESTED';
     }
-    return activeStrategy.status ?? 'DRAFT';
-  }, [activeStrategy, paperState.enabledStrategyIds, backtestArchive]);
+    return inspectedStrategy.status ?? 'DRAFT';
+  }, [inspectedStrategy, paperState.enabledStrategyIds, backtestArchive]);
 
   const statusMeta = STATUS_META[derivedStatus];
 
   const overviewConclusion = useMemo(
     () =>
       buildStrategyLabOverviewConclusion({
-        activeStrategy,
+        activeStrategy: inspectedStrategy,
         lastBacktest: lastBacktestResult,
         paperOpenTrades: paperState.openPositions,
         paperClosedTrades: paperState.closedTrades,
@@ -131,7 +135,7 @@ export function StrategyLabScreen() {
         m15Bars: provenance.timeframes.M15?.closedBarCount ?? 0,
       }),
     [
-      activeStrategy,
+      inspectedStrategy,
       lastBacktestResult,
       paperState.openPositions,
       paperState.closedTrades,
@@ -190,12 +194,13 @@ export function StrategyLabScreen() {
               <h1 className="text-sm sm:text-base font-extrabold tracking-tight text-[#F8FAFC] truncate">
                 STRATEGY LAB
               </h1>
-              <span className="text-xs font-mono text-[#FFD700] font-bold">
-                {activeStrategy.version}
+              <span className="px-2 py-0.5 rounded bg-[#00E676]/12 border border-[#00E676]/45 text-[10px] font-mono font-bold text-[#00E676]">
+                ACTIVE CONTROL: {activeDeployment.strategyName} ({activeDeployment.strategyVersion})
               </span>
-              <span className="text-[#475569]">·</span>
-              <span className="text-xs font-semibold text-[#CBD5E1] truncate max-w-[260px] sm:max-w-[380px]">
-                {activeStrategy.name}
+              <span className="text-[#475569]">|</span>
+              <span className="text-[11px] font-mono text-[#94A3B8]">
+                Inspecting: <strong className="text-[#FFD700]">{inspectedStrategy.version}</strong>{' '}
+                <span className="text-[#CBD5E1]">{inspectedStrategy.name}</span>
               </span>
               <span className="text-[#475569]">·</span>
               <span className={`inline-flex items-center gap-1.5 text-[11px] font-mono font-bold ${statusMeta.text}`}>
@@ -204,7 +209,7 @@ export function StrategyLabScreen() {
               </span>
               {(() => {
                 const promoStatus = resolveEffectivePromotionStatus(
-                  activeStrategy,
+                  inspectedStrategy,
                   paperState.enabledStrategyIds
                 );
                 const promoMeta = PROMOTION_STATUS_META[promoStatus];
@@ -221,8 +226,8 @@ export function StrategyLabScreen() {
                 const labApi = deriveMarketApiStatus(
                   connectionState,
                   seriesCache ?? {},
-                  activeStrategy.instrument,
-                  activeStrategy.primaryTimeframe
+                  inspectedStrategy.instrument,
+                  inspectedStrategy.primaryTimeframe
                 );
                 const labOpStatus =
                   labApi.operationalLabel === 'LIVE DATA'
@@ -247,7 +252,7 @@ export function StrategyLabScreen() {
               })()}
             </div>
             <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] font-mono tabular-nums text-[#94A3B8]">
-              <span>{activeStrategy.instrument}</span>
+              <span>{inspectedStrategy.instrument}</span>
               <span className="text-[#475569]">|</span>
               <span>
                 Coverage:{' '}
@@ -272,7 +277,7 @@ export function StrategyLabScreen() {
               type="button"
               disabled={deepFetch.isFetching}
               onClick={() =>
-                void deepFetchHistoricalBars(activeStrategy.instrument, requiredTfs, 15000)
+                void deepFetchHistoricalBars(inspectedStrategy.instrument, requiredTfs, 15000)
               }
               title="Paginates M15 up to 15,000 bars (~5 months, 3 credits) plus 5,000 bars on H1 (~7m) & H4 (~2.7y)"
               className="px-3 py-1.5 rounded-lg bg-[#5E72E4] hover:bg-[#4F63D8] disabled:opacity-60 text-xs font-bold text-white inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
@@ -289,7 +294,7 @@ export function StrategyLabScreen() {
               type="button"
               disabled={deepFetch.isFetching}
               onClick={() =>
-                void deepFetchHistoricalBars(activeStrategy.instrument, requiredTfs, 5000)
+                void deepFetchHistoricalBars(inspectedStrategy.instrument, requiredTfs, 5000)
               }
               title="Single-page maximum per timeframe (5,000 bars = 1 credit each)"
               className="px-2.5 py-1.5 rounded-lg bg-[#1E293B] hover:bg-[#283548] disabled:opacity-60 text-xs font-bold text-[#11CDEF] inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
@@ -331,7 +336,7 @@ export function StrategyLabScreen() {
 
         {/* Verified Twelve Data Per-Timeframe Candle Coverage Strip */}
         <div className="pt-2.5 border-t border-[#1E293B] grid grid-cols-1 sm:grid-cols-3 gap-2 text-[11px] font-mono tabular-nums">
-          {(['H4', 'H1', activeStrategy.primaryTimeframe] as TimeframeCode[])
+          {(['H4', 'H1', inspectedStrategy.primaryTimeframe] as TimeframeCode[])
             .filter((tf, idx, arr) => arr.indexOf(tf) === idx)
             .map((tf) => {
               const info = provenance.timeframes[tf];
@@ -419,10 +424,10 @@ export function StrategyLabScreen() {
       {/* Strategy Lab Overall Research Verdict */}
       <ModuleConclusionBar conclusion={overviewConclusion} />
 
-      {/* Zero-Overflow 5-Tab Primary Workspace Navigation (Desktop, Tablet & Mobile) */}
+      {/* Zero-Overflow 6-Tab Primary Workspace Navigation (Desktop, Tablet & Mobile) */}
       <nav
         aria-label="Strategy Lab Primary Modules"
-        className="grid grid-cols-2 sm:grid-cols-5 gap-1.5 pb-1 border-b border-[#1E293B]"
+        className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5 pb-1 border-b border-[#1E293B]"
       >
         {PRIMARY_TABS.map((tab) => {
           const Icon = tab.icon;
@@ -458,6 +463,7 @@ export function StrategyLabScreen() {
 
       {/* Active Primary Workspace */}
       <div>
+        {activeTab === 'MANAGER' && <StrategyManagerTab />}
         {activeTab === 'BUILDER' && <StrategyBuilderTab />}
         {activeTab === 'BACKTEST' && <BacktestTab />}
         {activeTab === 'PAPER' && <PaperTradingTab />}

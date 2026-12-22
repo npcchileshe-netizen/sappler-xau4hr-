@@ -57,6 +57,7 @@ export function RiskDeskScreen() {
     brokerSpecsBySymbol,
     pendingRiskDeskTransfer,
     trades,
+    activeStrategyDeployment,
     updateRiskSettings,
     updateBrokerSpec,
     confirmBrokerSpec,
@@ -81,12 +82,30 @@ export function RiskDeskScreen() {
     [brokerSpecsBySymbol, instrument.symbol, instrument.category]
   );
 
-  const [direction, setDirection] = useState<PositionType>('BUY');
-  const [entryPrice, setEntryPrice] = useState(
-    formatRawPrice(instrument.currentPrice, instrument.decimalPlaces)
+  const initialTransfer =
+    pendingRiskDeskTransfer && pendingRiskDeskTransfer.symbol === instrument.symbol
+      ? pendingRiskDeskTransfer
+      : null;
+
+  const [direction, setDirection] = useState<PositionType>(
+    initialTransfer?.direction ?? 'BUY'
   );
-  const [stopLoss, setStopLoss] = useState('');
-  const [takeProfit, setTakeProfit] = useState('');
+  const [entryPrice, setEntryPrice] = useState(
+    formatRawPrice(
+      initialTransfer?.entryPrice ?? instrument.currentPrice,
+      instrument.decimalPlaces
+    )
+  );
+  const [stopLoss, setStopLoss] = useState(
+    initialTransfer
+      ? formatRawPrice(initialTransfer.stopLoss, instrument.decimalPlaces)
+      : ''
+  );
+  const [takeProfit, setTakeProfit] = useState(
+    initialTransfer
+      ? formatRawPrice(initialTransfer.tp1, instrument.decimalPlaces)
+      : ''
+  );
   const [targetLots, setTargetLots] = useState('0.50');
   const [showAdvancedRisk, setShowAdvancedRisk] = useState(false);
   const [showBrokerSpecEditor, setShowBrokerSpecEditor] = useState(false);
@@ -116,7 +135,7 @@ export function RiskDeskScreen() {
     [closedTrades]
   );
 
-  // Hydrate directly from Analytics -> Risk Desk transfer when present
+  // Hydrate directly from Analytics / Part 6 -> Risk Desk transfer when present
   useEffect(() => {
     if (!pendingRiskDeskTransfer) return;
     if (pendingRiskDeskTransfer.symbol !== instrument.symbol) return;
@@ -126,17 +145,17 @@ export function RiskDeskScreen() {
     setTakeProfit(formatRawPrice(pendingRiskDeskTransfer.tp1, instrument.decimalPlaces));
   }, [pendingRiskDeskTransfer, instrument.symbol, instrument.decimalPlaces]);
 
-  // Sync default Entry, SL, and TP when instrument or direction changes (skip if matching active transfer)
+  // Sync default Entry, SL, and TP when instrument or direction changes (NEVER overwrite an active matching symbol transfer)
   useEffect(() => {
     if (
       pendingRiskDeskTransfer &&
-      pendingRiskDeskTransfer.symbol === instrument.symbol &&
-      pendingRiskDeskTransfer.direction === direction
+      pendingRiskDeskTransfer.symbol === instrument.symbol
     ) {
       return;
     }
     const p = instrument.currentPrice;
     const dist = instrument.symbol === 'XAU/USD' ? 15 : p * 0.004;
+    const targetMult = activeStrategyDeployment.rulesSnapshot.targetRMultiple || 2;
     setEntryPrice(formatRawPrice(p, instrument.decimalPlaces));
     setStopLoss(
       formatRawPrice(
@@ -146,11 +165,17 @@ export function RiskDeskScreen() {
     );
     setTakeProfit(
       formatRawPrice(
-        direction === 'BUY' ? p + 2 * dist : Math.max(0.0001, p - 2 * dist),
+        direction === 'BUY' ? p + targetMult * dist : Math.max(0.0001, p - targetMult * dist),
         instrument.decimalPlaces
       )
     );
-  }, [instrument.symbol, instrument.decimalPlaces, direction, pendingRiskDeskTransfer]);
+  }, [
+    instrument.symbol,
+    instrument.decimalPlaces,
+    direction,
+    pendingRiskDeskTransfer,
+    activeStrategyDeployment.rulesSnapshot.targetRMultiple,
+  ]);
 
   const entryNum = Number(entryPrice) || instrument.currentPrice;
   const slNum = Number(stopLoss) || entryNum * 0.995;
@@ -169,6 +194,18 @@ export function RiskDeskScreen() {
     [openTrades, riskSettings, brokerSpecsBySymbol]
   );
 
+  // Only pass transferred TP2 when transfer matches current symbol, direction, and valid geometry relative to TP1
+  const activeTransferTp2 =
+    pendingRiskDeskTransfer &&
+    pendingRiskDeskTransfer.symbol === instrument.symbol &&
+    pendingRiskDeskTransfer.direction === direction &&
+    Number.isFinite(pendingRiskDeskTransfer.tp2) &&
+    (direction === 'BUY'
+      ? pendingRiskDeskTransfer.tp2 > tpNum
+      : pendingRiskDeskTransfer.tp2 < tpNum)
+      ? pendingRiskDeskTransfer.tp2
+      : null;
+
   // Shared Part 7 Verified Broker-Aware Sizing Engine (identical to FloatingPositionCalculatorOverlay)
   const verifiedCalc = useMemo(
     () =>
@@ -181,7 +218,7 @@ export function RiskDeskScreen() {
         entryPrice: entryNum,
         stopLoss: slNum,
         tp1: tpNum,
-        tp2: pendingRiskDeskTransfer?.tp2 ?? null,
+        tp2: activeTransferTp2,
         direction,
         decimalPlaces: instrument.decimalPlaces,
         brokerSpec,
@@ -189,7 +226,7 @@ export function RiskDeskScreen() {
         existingOpenTotalLots: openExposure.totalOpenLots,
         existingOpenRiskUsd: openExposure.totalOpenRiskUsd,
       }),
-    [riskSettings, entryNum, slNum, tpNum, direction, instrument, brokerSpec, pendingRiskDeskTransfer, openExposure]
+    [riskSettings, entryNum, slNum, tpNum, activeTransferTp2, direction, instrument, brokerSpec, openExposure]
   );
 
   // Legacy helper for R:R ladder & mini/micro lot breakdown synced with verified lot size
@@ -295,8 +332,12 @@ export function RiskDeskScreen() {
       riskSettings,
     });
     const dist = atr.currentAtr * 1.5;
+    const targetMult = activeStrategyDeployment.rulesSnapshot.targetRMultiple || 2;
     const nextSl = direction === 'BUY' ? Math.max(0.0001, entryNum - dist) : entryNum + dist;
-    const nextTp = direction === 'BUY' ? entryNum + dist * 2 : Math.max(0.0001, entryNum - dist * 2);
+    const nextTp =
+      direction === 'BUY'
+        ? entryNum + dist * targetMult
+        : Math.max(0.0001, entryNum - dist * targetMult);
     setStopLoss(formatRawPrice(nextSl, instrument.decimalPlaces));
     setTakeProfit(formatRawPrice(nextTp, instrument.decimalPlaces));
   };
@@ -307,6 +348,9 @@ export function RiskDeskScreen() {
       const dir = fo.primaryDecision === 'SELL' ? 'SELL' : 'BUY';
       const entryRef =
         fo.entryReferencePrice ?? ((fo.entryZoneMin + fo.entryZoneMax) / 2 || instrument.currentPrice);
+      if (pendingRiskDeskTransfer && pendingRiskDeskTransfer.direction !== dir) {
+        clearPendingRiskDeskTransfer();
+      }
       setDirection(dir);
       setEntryPrice(formatRawPrice(entryRef, instrument.decimalPlaces));
       setStopLoss(formatRawPrice(fo.stopLoss, instrument.decimalPlaces));
@@ -321,15 +365,18 @@ export function RiskDeskScreen() {
       .sort((a, b) => Math.abs(a.price - entryNum) - Math.abs(b.price - entryNum));
     if (candidates[0]) {
       const dist = Math.abs(entryNum - candidates[0].price);
+      const targetMult = activeStrategyDeployment.rulesSnapshot.targetRMultiple || 2;
       const nextTp =
-        direction === 'BUY' ? entryNum + dist * 2 : Math.max(0.0001, entryNum - dist * 2);
+        direction === 'BUY'
+          ? entryNum + dist * targetMult
+          : Math.max(0.0001, entryNum - dist * targetMult);
       setStopLoss(formatRawPrice(candidates[0].price, instrument.decimalPlaces));
       setTakeProfit(formatRawPrice(nextTp, instrument.decimalPlaces));
     }
   };
 
   const handleExecuteTrade = async () => {
-    if (!verifiedCalc.isCalculable) return;
+    if (!verifiedCalc.isCalculable || !brokerSpec.verifiedByUser) return;
     await placePaperTrade({
       symbol: instrument.symbol,
       type: direction,
@@ -345,9 +392,29 @@ export function RiskDeskScreen() {
   const isAboveRecommendedRisk = riskSettings.riskPercent > RECOMMENDED_INSTITUTIONAL_RISK_PCT;
   const isAbovePolicyMax = riskSettings.riskPercent > MAX_SINGLE_TRADE_POLICY_PCT;
 
+  const activeMinRr = activeStrategyDeployment.rulesSnapshot.minRiskReward;
   const rrLadder = [
-    { ratio: 1, label: '1 : 1 R:R', targetPrice: calc.tp1, rewardUsd: calc.riskCash * 1 },
-    { ratio: 2, label: '1 : 2 R:R', targetPrice: calc.tp2, rewardUsd: calc.riskCash * 2 },
+    {
+      ratio: 1,
+      label: `Min ${activeMinRr.toFixed(2)} R`,
+      targetPrice:
+        direction === 'BUY'
+          ? entryNum + Math.abs(entryNum - slNum) * activeMinRr
+          : Math.max(0.0001, entryNum - Math.abs(entryNum - slNum) * activeMinRr),
+      rewardUsd: calc.riskCash * activeMinRr,
+    },
+    {
+      ratio: activeStrategyDeployment.rulesSnapshot.targetRMultiple,
+      label: `Target ${activeStrategyDeployment.rulesSnapshot.targetRMultiple.toFixed(2)} R`,
+      targetPrice:
+        direction === 'BUY'
+          ? entryNum + Math.abs(entryNum - slNum) * activeStrategyDeployment.rulesSnapshot.targetRMultiple
+          : Math.max(
+              0.0001,
+              entryNum - Math.abs(entryNum - slNum) * activeStrategyDeployment.rulesSnapshot.targetRMultiple
+            ),
+      rewardUsd: calc.riskCash * activeStrategyDeployment.rulesSnapshot.targetRMultiple,
+    },
     { ratio: 3, label: '1 : 3 R:R', targetPrice: calc.tp3, rewardUsd: calc.riskCash * 3 },
   ];
 
@@ -362,6 +429,16 @@ export function RiskDeskScreen() {
           <h1 className="text-base sm:text-lg font-extrabold text-[#F8FAFC] mt-0.5">
             {instrument.symbol} Position Size &amp; Capital Protection Calculator
           </h1>
+          <div className="mt-1.5 inline-flex flex-wrap items-center gap-2 rounded-lg border border-[#00E676]/40 bg-[#00E676]/10 px-2.5 py-1 text-[10px] font-mono text-[#CBD5E1]">
+            <span className="text-[#00E676] font-extrabold">ACTIVE STRATEGY:</span>
+            <strong className="text-[#F8FAFC]">
+              {activeStrategyDeployment.strategyName} ({activeStrategyDeployment.strategyVersion})
+            </strong>
+            <span className="text-[#94A3B8]">
+              · Min {activeMinRr.toFixed(2)}R / Target{' '}
+              {activeStrategyDeployment.rulesSnapshot.targetRMultiple.toFixed(2)}R
+            </span>
+          </div>
         </div>
 
         <div className="flex items-center gap-1.5 overflow-x-auto">
@@ -383,22 +460,79 @@ export function RiskDeskScreen() {
       </div>
 
       {/* Part 7: Active Analytics -> Risk Desk Transfer Banner */}
-      {pendingRiskDeskTransfer && pendingRiskDeskTransfer.symbol === instrument.symbol && (
-        <div className="rounded-xl border border-[#11CDEF]/40 bg-[#11CDEF]/10 px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs">
-          <div className="space-y-0.5">
-            <div className="font-mono font-extrabold text-[#11CDEF]">
-              TRANSFERRED FROM ANALYTICS · {pendingRiskDeskTransfer.symbol}{' '}
-              {pendingRiskDeskTransfer.direction} ({pendingRiskDeskTransfer.sourceTimeframe})
+      {pendingRiskDeskTransfer && pendingRiskDeskTransfer.symbol === instrument.symbol && (() => {
+        const transferLiveApproved = Boolean(
+          brokerSpec.verifiedByUser &&
+            verifiedCalc.isCalculable &&
+            verifiedCalc.isSafeToTrade &&
+            verifiedCalc.roundedLotSize > 0
+        );
+        return (
+        <div
+          className={`rounded-xl border px-4 py-3 flex flex-wrap items-center justify-between gap-3 text-xs ${
+            transferLiveApproved
+              ? 'border-[#11CDEF]/40 bg-[#11CDEF]/10'
+              : 'border-[#FFD700]/45 bg-[#FFD700]/10'
+          }`}
+        >
+          <div className="space-y-1">
+            <div className="flex flex-wrap items-center gap-2 font-mono font-extrabold text-[#11CDEF]">
+              <span>
+                TRANSFERRED FROM ANALYTICS · {pendingRiskDeskTransfer.symbol}{' '}
+                {pendingRiskDeskTransfer.direction} ({pendingRiskDeskTransfer.sourceTimeframe})
+              </span>
+              <span
+                className={`px-1.5 py-0.5 rounded border text-[10px] ${
+                  transferLiveApproved
+                    ? 'border-[#00E676]/45 bg-[#00E676]/15 text-[#00E676]'
+                    : brokerSpec.verifiedByUser
+                      ? 'border-[#FF3366]/50 bg-[#FF3366]/15 text-[#FF3366]'
+                      : 'border-[#FFD700]/50 bg-[#FFD700]/15 text-[#FFD700]'
+                }`}
+              >
+                {transferLiveApproved
+                  ? `BROKER VERIFIED · ${verifiedCalc.roundedLotSize.toFixed(2)} LOTS APPROVED`
+                  : brokerSpec.verifiedByUser
+                    ? `BROKER VERIFIED · SIZE BLOCKED (${verifiedCalc.safetyStatusLabel})`
+                    : `SIZE NOT APPROVED · ${
+                        verifiedCalc.isCalculable && verifiedCalc.roundedLotSize > 0
+                          ? `~${verifiedCalc.roundedLotSize.toFixed(2)}L EST. UNVERIFIED`
+                          : pendingRiskDeskTransfer.estimatedUnverifiedLots !== null &&
+                              pendingRiskDeskTransfer.estimatedUnverifiedLots !== undefined
+                            ? `~${pendingRiskDeskTransfer.estimatedUnverifiedLots.toFixed(2)}L EST. UNVERIFIED`
+                            : 'CONFIRM BROKER SPECS BELOW'
+                      }`}
+              </span>
             </div>
             <div className="text-[#CBD5E1] font-mono tabular-nums">
               Decision: {pendingRiskDeskTransfer.decisionLabel} · Zone{' '}
               {formatRawPrice(pendingRiskDeskTransfer.entryZoneMin, instrument.decimalPlaces)}–
-              {formatRawPrice(pendingRiskDeskTransfer.entryZoneMax, instrument.decimalPlaces)} ·
-              SL {formatRawPrice(pendingRiskDeskTransfer.stopLoss, instrument.decimalPlaces)} ·
-              TP1 {formatRawPrice(pendingRiskDeskTransfer.tp1, instrument.decimalPlaces)} ·
-              Invalidation{' '}
+              {formatRawPrice(pendingRiskDeskTransfer.entryZoneMax, instrument.decimalPlaces)} (Exec{' '}
+              {formatRawPrice(pendingRiskDeskTransfer.entryPrice, instrument.decimalPlaces)}) · SL{' '}
+              {formatRawPrice(pendingRiskDeskTransfer.stopLoss, instrument.decimalPlaces)} · TP1{' '}
+              {formatRawPrice(pendingRiskDeskTransfer.tp1, instrument.decimalPlaces)} · TP2{' '}
+              {formatRawPrice(pendingRiskDeskTransfer.tp2, instrument.decimalPlaces)}
+              {pendingRiskDeskTransfer.tp3 !== null && pendingRiskDeskTransfer.tp3 !== undefined
+                ? ` · TP3 ${formatRawPrice(pendingRiskDeskTransfer.tp3, instrument.decimalPlaces)}`
+                : ''}{' '}
+              · Invalidation{' '}
               {formatRawPrice(pendingRiskDeskTransfer.invalidationLevel, instrument.decimalPlaces)}
+              {pendingRiskDeskTransfer.entryEligibilityStatus
+                ? ` · Eligibility ${pendingRiskDeskTransfer.entryEligibilityStatus.replace(/_/g, ' ')}`
+                : ''}
             </div>
+            {pendingRiskDeskTransfer.rrCalculationFormula && (
+              <div className="text-[11px] font-mono text-[#94A3B8]">
+                {pendingRiskDeskTransfer.rrCalculationFormula}
+              </div>
+            )}
+            {(!brokerSpec.verifiedByUser || verifiedCalc.riskLimitWarning) && (
+              <div className="text-[11px] text-[#FFD700]">
+                {!brokerSpec.verifiedByUser
+                  ? 'Confirmation Required: Verify contract size, tick size, tick value, lot step and min lot below before approving or executing any position size.'
+                  : verifiedCalc.riskLimitWarning}
+              </div>
+            )}
           </div>
           <button
             type="button"
@@ -409,7 +543,8 @@ export function RiskDeskScreen() {
             <span>Dismiss</span>
           </button>
         </div>
-      )}
+        );
+      })()}
 
       {/* Part 7: Broker Contract Specification Profile & Verification Guard */}
       <section className="rounded-xl border border-[#283548] bg-[#111827] overflow-hidden">
@@ -792,12 +927,20 @@ export function RiskDeskScreen() {
             <div className="text-lg font-mono font-extrabold text-[#11CDEF] mt-0.5 tabular-nums">
               1 : {verifiedCalc.rr1.toFixed(2)}
             </div>
-            <div className="text-[11px] text-[#94A3B8]">
-              {verifiedCalc.rr1 >= 2
-                ? 'Institutional Grade (>=1:2)'
-                : verifiedCalc.rr1 >= 1.5
-                  ? 'Acceptable (>=1:1.5)'
-                  : 'Low R:R (<1:1.5)'}
+            <div
+              className={`text-[11px] ${
+                verifiedCalc.rr1 >= activeStrategyDeployment.rulesSnapshot.targetRMultiple
+                  ? 'text-[#00E676]'
+                  : verifiedCalc.rr1 >= activeMinRr
+                    ? 'text-[#11CDEF]'
+                    : 'text-[#FFD700]'
+              }`}
+            >
+              {verifiedCalc.rr1 >= activeStrategyDeployment.rulesSnapshot.targetRMultiple
+                ? `Meets Target (>=1:${activeStrategyDeployment.rulesSnapshot.targetRMultiple.toFixed(2)})`
+                : verifiedCalc.rr1 >= activeMinRr
+                  ? `Meets Active Min (>=1:${activeMinRr.toFixed(2)})`
+                  : `Below Active Min (<1:${activeMinRr.toFixed(2)})`}
             </div>
           </div>
         </div>
@@ -1093,7 +1236,12 @@ export function RiskDeskScreen() {
               <div className="inline-flex rounded-lg bg-[#090D1A] p-0.5 border border-[#1E293B]">
                 <button
                   type="button"
-                  onClick={() => setDirection('BUY')}
+                  onClick={() => {
+                    if (pendingRiskDeskTransfer && pendingRiskDeskTransfer.direction !== 'BUY') {
+                      clearPendingRiskDeskTransfer();
+                    }
+                    setDirection('BUY');
+                  }}
                   className={`px-3 py-1 rounded-md text-xs font-extrabold cursor-pointer ${
                     direction === 'BUY'
                       ? 'bg-[#00E676] text-[#090D1A]'
@@ -1104,7 +1252,12 @@ export function RiskDeskScreen() {
                 </button>
                 <button
                   type="button"
-                  onClick={() => setDirection('SELL')}
+                  onClick={() => {
+                    if (pendingRiskDeskTransfer && pendingRiskDeskTransfer.direction !== 'SELL') {
+                      clearPendingRiskDeskTransfer();
+                    }
+                    setDirection('SELL');
+                  }}
                   className={`px-3 py-1 rounded-md text-xs font-extrabold cursor-pointer ${
                     direction === 'SELL'
                       ? 'bg-[#FF3366] text-white'
@@ -1193,17 +1346,22 @@ export function RiskDeskScreen() {
 
           <button
             type="button"
-            disabled={!verifiedCalc.isCalculable}
-            onClick={() => void handleExecuteTrade()}
+            disabled={!verifiedCalc.isCalculable || !brokerSpec.verifiedByUser}
+            onClick={() => {
+              if (!brokerSpec.verifiedByUser) return;
+              void handleExecuteTrade();
+            }}
             className={`w-full h-11 rounded-xl text-xs font-extrabold transition-colors disabled:opacity-40 cursor-pointer ${
               direction === 'BUY'
                 ? 'bg-[#00E676] hover:bg-[#00D46C] text-[#090D1A]'
                 : 'bg-[#FF3366] hover:bg-[#EB2A5B] text-white'
             }`}
           >
-            {verifiedCalc.isCalculable
-              ? `Execute Paper Position (${direction} ${verifiedCalc.roundedLotSize.toFixed(2)} Lots • Risk ${formatUsd(verifiedCalc.actualRiskAtRoundedLot)})`
-              : 'Fix Invalid Geometry or Broker Specs to Size Position'}
+            {!verifiedCalc.isCalculable
+              ? 'Fix Invalid Geometry or Broker Specs to Size Position'
+              : !brokerSpec.verifiedByUser
+                ? `Confirm Broker Specs Above to Approve ${verifiedCalc.roundedLotSize.toFixed(2)}L Size`
+                : `Execute Paper Position (${direction} ${verifiedCalc.roundedLotSize.toFixed(2)} Lots • Risk ${formatUsd(verifiedCalc.actualRiskAtRoundedLot)})`}
           </button>
         </div>
       </div>
