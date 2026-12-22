@@ -29,6 +29,7 @@ import { TIMEFRAME_SPECS, type AppScreen } from '../types/argon';
 import { ensureArray } from '../utils/safeData';
 import { InteractiveChartCard } from '../components/widgets/InteractiveChartCard';
 import { TradingScenariosPanel } from '../components/widgets/TradingScenariosPanel';
+import { IntelligentOrderGeneratorPanel } from '../components/widgets/IntelligentOrderGeneratorPanel';
 import { MarketDataStatusBadge } from '../components/common/MarketDataStatusBadge';
 import { formatZambiaCat } from '../utils/timezone';
 import { SapplerIntelligenceSummary } from '../components/conclusions/SapplerIntelligenceSummary';
@@ -1027,6 +1028,11 @@ export function DashboardScreen() {
           4B. PART 6 — TRADING SCENARIOS ENGINE
          =================================================================== */}
       <TradingScenariosPanel />
+
+      {/* ===================================================================
+          4C. INTELLIGENT TRADE ORDER GENERATOR & 22 DEC 2026 SAFEGUARDS
+         =================================================================== */}
+      <IntelligentOrderGeneratorPanel />
 
       {/* ===================================================================
           5. COMPACT NAVIGATION TO CORE DESKS

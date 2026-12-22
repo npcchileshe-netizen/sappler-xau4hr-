@@ -1625,6 +1625,8 @@ export interface Phase3IntelligenceSnapshot {
   readonly multiTimeframe?: MultiTimeframeAnalysis;
   readonly tradeSetup?: TradeSetupEvaluation;
   readonly tradingScenarios?: Part6TradingScenariosReport;
+  readonly marketMechanics?: MultiTimeframeMarketMechanics;
+  readonly orderGenerator?: IntelligentOrderGeneratorReport;
   readonly shadowComparison?: ShadowComparisonReport;
 }
 
@@ -1882,4 +1884,423 @@ export interface SurveillanceZoneDiagnostics {
   readonly diagnosticMessage: string;
   readonly errorDetail: string | null;
 }
+
+// ============================================================================
+// PART 7B: MARKET MECHANICS (5 QUESTIONS H4/H1/M15), 22 DEC 2026 RULES A–E,
+// EXTERNAL PENDING ORDER MONITORING & INTELLIGENT TRADE ORDER GENERATOR
+// ============================================================================
+
+export type OpportunityDetectionMode = 'AGGRESSIVE' | 'BALANCED' | 'SELECTIVE';
+
+export type PendingOrderType = 'BUY_STOP' | 'BUY_LIMIT' | 'SELL_STOP' | 'SELL_LIMIT';
+
+export type OrderGeneratorStage = 'BUY' | 'SELL' | 'WAIT';
+
+export type OrderSetupClassification =
+  | 'CONFIRMED_SETUP'
+  | 'DEVELOPING_SETUP'
+  | 'CONDITIONAL_SETUP'
+  | 'INVALIDATED_SETUP';
+
+export type MarketPriceState = 'EXPANDING' | 'PULLING_BACK' | 'CONSOLIDATING' | 'UNAVAILABLE';
+export type MarketControlParty = 'BUYERS' | 'SELLERS' | 'BALANCED' | 'UNAVAILABLE';
+export type MarketContinuationState =
+  | 'CONTINUING'
+  | 'PREPARING_TO_SHIFT'
+  | 'SHIFTED_BULLISH'
+  | 'SHIFTED_BEARISH'
+  | 'CONSOLIDATING'
+  | 'UNAVAILABLE';
+
+export interface TimeframeMarketMechanics {
+  readonly timeframe: 'H4' | 'H1' | 'M15';
+  readonly dataAvailable: boolean;
+  readonly closedBarCount: number;
+  readonly lastClosedBarUtc: string | null;
+  readonly priceState: MarketPriceState;
+  readonly priceStateAnswer: string;
+  readonly control: MarketControlParty;
+  readonly controlAnswer: string;
+  readonly obviousHigh: number | null;
+  readonly obviousLow: number | null;
+  readonly equalHighs: ReadonlyArray<number>;
+  readonly equalLows: ReadonlyArray<number>;
+  readonly obviousLevelsAnswer: string;
+  readonly likelyDrawDirection: 'UPWARD' | 'DOWNWARD' | 'TWO_WAY' | 'UNCLEAR';
+  readonly likelyDrawPrice: number | null;
+  readonly likelyDrawLabel: string;
+  readonly likelyDrawAnswer: string;
+  readonly continuationOrShift: MarketContinuationState;
+  readonly continuationOrShiftAnswer: string;
+  readonly failedBreakoutSide: 'BEARISH_FAILED_BREAKOUT' | 'BULLISH_FAILED_BREAKOUT' | 'NONE';
+  readonly reclaimDetected: boolean;
+  readonly reclaimedLevel: number | null;
+  readonly postSweepDisplacement: 'BULLISH' | 'BEARISH' | 'NONE';
+  readonly chochDetected: 'BULLISH' | 'BEARISH' | 'NONE';
+  readonly higherLowDeveloping: boolean;
+  readonly lowerHighDeveloping: boolean;
+}
+
+export interface BreakoutLessonTelemetry {
+  readonly evaluatedBarsCount: number;
+  readonly evaluatedTimeframe: TimeframeCode;
+  readonly totalBreakoutAttempts: number;
+  readonly falseBreakoutCount: number;
+  readonly falseBreakoutFrequencyPct: number | null;
+  readonly liquiditySweepCount: number;
+  readonly liquiditySweepFrequencyPct: number | null;
+  readonly successfulRetestCount: number;
+  readonly successfulRetestRatePct: number | null;
+  readonly stopLossEffectivenessNote: string;
+  readonly lessonReferenceEvent: {
+    readonly dateUtc: string;
+    readonly label: string;
+    readonly summary: string;
+    readonly realizedLossUsd: number;
+    readonly entryPrice: number;
+    readonly stopLoss: number;
+    readonly takeProfits: ReadonlyArray<number>;
+    readonly orderCount: number;
+    readonly lotSizeEach: number;
+    readonly keySequence: ReadonlyArray<string>;
+    readonly classification: 'FAILED_BEARISH_BREAKOUT_SSL_SWEEP_RECLAIM';
+  };
+}
+
+export interface MultiTimeframeMarketMechanics {
+  readonly symbol: string;
+  readonly generatedAtUtc: string;
+  readonly frames: Readonly<{
+    readonly H4: TimeframeMarketMechanics;
+    readonly H1: TimeframeMarketMechanics;
+    readonly M15: TimeframeMarketMechanics;
+  }>;
+  readonly failedBreakoutReclaimDetected: boolean;
+  readonly failedBreakoutSide: 'BEARISH_FAILED_BREAKOUT' | 'BULLISH_FAILED_BREAKOUT' | 'NONE';
+  readonly reclaimedLevel: number | null;
+  readonly reassessedBias: 'BULLISH_SHIFT_WATCH' | 'BEARISH_SHIFT_WATCH' | 'NEUTRAL_REASSESS' | 'TREND_INTACT';
+  readonly reassessmentSummary: string;
+  readonly crossTimeframeSummary: string;
+  readonly telemetry: BreakoutLessonTelemetry;
+}
+
+export interface RuleABreakoutAudit {
+  readonly applicable: boolean;
+  readonly passed: boolean;
+  readonly candleCloseBeyond: boolean;
+  readonly displacementEvidence: boolean;
+  readonly retestOrFailedReclaim: boolean;
+  readonly noImmediateReversal: boolean;
+  readonly statusLabel: string;
+  readonly detail: string;
+}
+
+export interface RuleBLiquiditySweepAudit {
+  readonly passed: boolean;
+  readonly obviousPoolsChecked: ReadonlyArray<{ readonly label: string; readonly price: number }>;
+  readonly sweepDetected: boolean;
+  readonly postSweepDisplacementDetected: boolean;
+  readonly brokenLevelReclaimed: boolean;
+  readonly blocksBreakoutStopOrder: boolean;
+  readonly detail: string;
+}
+
+export interface RuleCMarketStructureShiftAudit {
+  readonly triggered: boolean;
+  readonly failedBreakoutSide: 'BEARISH_FAILED_BREAKOUT' | 'BULLISH_FAILED_BREAKOUT' | 'NONE';
+  readonly chochDetected: 'BULLISH' | 'BEARISH' | 'NONE';
+  readonly structurePivotDeveloping: boolean;
+  readonly h1ConfirmationStatus: 'CONFIRMED' | 'DEVELOPING' | 'PENDING' | 'NOT_APPLICABLE';
+  readonly autoReverseBlocked: boolean;
+  readonly reassessmentNote: string;
+}
+
+export interface RuleDDuplicateExposureAudit {
+  readonly passed: boolean;
+  readonly duplicateDetected: boolean;
+  readonly matchingExternalOrderIds: ReadonlyArray<string>;
+  readonly existingOpenPositionsCount: number;
+  readonly existingPendingOrdersCount: number;
+  readonly proposedOrdersCount: number;
+  readonly existingOpenRiskUsd: number;
+  readonly estimatedPendingRiskUsd: number;
+  readonly proposedOrderRiskUsd: number;
+  readonly combinedRiskUsd: number;
+  readonly combinedRiskPercent: number;
+  readonly unverifiedExternalPendingLotsCount: number;
+  readonly exceedsCombinedCap: boolean;
+  readonly detail: string;
+}
+
+export interface RuleEStopLossPlacementAudit {
+  readonly passed: boolean;
+  readonly anchorLevel: number | null;
+  readonly anchorDescription: string;
+  readonly isBeyondTechnicalInvalidation: boolean;
+  readonly placedAtObviousLiquidityPool: boolean;
+  readonly isArbitraryFixedDistance: boolean;
+  readonly warning: string | null;
+  readonly detail: string;
+}
+
+export interface BreakoutAndLiquidityGuardAudit {
+  readonly ruleA: RuleABreakoutAudit;
+  readonly ruleB: RuleBLiquiditySweepAudit;
+  readonly ruleC: RuleCMarketStructureShiftAudit;
+  readonly ruleD: RuleDDuplicateExposureAudit;
+  readonly ruleE: RuleEStopLossPlacementAudit;
+  readonly allCriticalGuardsPassed: boolean;
+  readonly summary: string;
+}
+
+export interface OrderQualityCriterion {
+  readonly id:
+    | 'H4_DIRECTION'
+    | 'H1_STRUCTURE'
+    | 'M15_CONFIRMATION'
+    | 'ENTRY_LOCATION'
+    | 'LIQUIDITY_CONDITIONS'
+    | 'SL_PLACEMENT'
+    | 'RISK_REWARD'
+    | 'NEWS_EXPOSURE'
+    | 'OVEREXTENSION'
+    | 'SPREAD_CONDITION'
+    | 'DATA_FRESHNESS';
+  readonly label: string;
+  readonly status: 'SATISFIED' | 'PARTIAL' | 'MISSING' | 'BLOCKED';
+  readonly confidenceImpact: string;
+  readonly detail: string;
+}
+
+export interface ExternalPendingOrder {
+  readonly id: string;
+  readonly symbol: string;
+  readonly orderType: PendingOrderType;
+  readonly entryPrice: number;
+  readonly stopLoss: number;
+  readonly takeProfit: number | null;
+  readonly takeProfitStatus: 'CONFIRMED' | 'UNCONFIRMED';
+  readonly lotSize: number | null;
+  readonly lotSizeVerified: boolean;
+  readonly resistanceBandMin?: number | null;
+  readonly resistanceBandMax?: number | null;
+  readonly source: 'USER_CONFIRMED_MT5' | 'MANUAL_ENTRY';
+  readonly createdAtUtc: string;
+  readonly notes: string;
+  readonly active: boolean;
+}
+
+export interface ExternalPendingOrderEvaluation {
+  readonly order: ExternalPendingOrder;
+  readonly currentPrice: number;
+  readonly distanceToEntryPrice: number;
+  readonly distanceToEntryAtr: number;
+  readonly stopDistancePrice: number;
+  readonly proximityState:
+    | 'TRIGGERED_OR_ABOVE'
+    | 'APPROACHING_ENTRY'
+    | 'MONITORING_BELOW'
+    | 'AT_OR_BELOW_STOP_INVALIDATED';
+  readonly proximityLabel: string;
+  readonly h1StructureStatus: string;
+  readonly m15StructureStatus: string;
+  readonly resistanceZoneStatus: string;
+  readonly breakoutStrengthLabel: 'STRONG' | 'DEVELOPING' | 'WEAK_OR_CONSOLIDATING' | 'FAILED_REJECTED';
+  readonly newsRiskSummary: string;
+  readonly thesisStatus: 'INTACT' | 'CAUTION_RESISTANCE' | 'DEGRADED' | 'INVALIDATED';
+  readonly alertSeverity: 'INFO' | 'WARNING' | 'CRITICAL';
+  readonly alertMessage: string;
+  readonly duplicateOrderSuppressed: boolean;
+  readonly estimatedRiskUsdIfFilled: number | null;
+  readonly lotVerificationNotice: string;
+  readonly executionControlNotice: string;
+}
+
+export interface OrderMonitoringAlertTrigger {
+  readonly id:
+    | 'PRICE_APPROACHING_ENTRY'
+    | 'M15_CONFIRMATION'
+    | 'BREAKOUT_RETEST_DEVELOPING'
+    | 'LIQUIDITY_SWEEP_CHANGE'
+    | 'MARKET_STRUCTURE_SHIFT'
+    | 'NEWS_RISK_INCREASE'
+    | 'SETUP_INVALIDATED'
+    | 'EXPIRY_APPROACHING';
+  readonly label: string;
+  readonly active: boolean;
+  readonly severity: 'INFO' | 'WARNING' | 'CRITICAL' | 'READY';
+  readonly detail: string;
+}
+
+export interface IntelligentTradeOrderPlan {
+  readonly id: string;
+  readonly instrument: string;
+  readonly direction: 'BUY' | 'SELL';
+  readonly orderType: PendingOrderType;
+  readonly orderTypeLabel: 'BUY STOP' | 'BUY LIMIT' | 'SELL STOP' | 'SELL LIMIT';
+  readonly orderTypeReason: string;
+  readonly setupClassification: OrderSetupClassification;
+  readonly setupClassificationLabel: string;
+  readonly opportunityMode: OpportunityDetectionMode;
+  readonly currentMarketPrice: number;
+  readonly entryPrice: number;
+  readonly entryZoneMin: number;
+  readonly entryZoneMax: number;
+  readonly stopLoss: number;
+  readonly invalidationLevel: number;
+  readonly tp1: number;
+  readonly tp2: number;
+  readonly tp3: number | null;
+  readonly tp3Justification: string;
+  readonly rrTp1: number;
+  readonly rrTp2: number;
+  readonly rrTp3: number | null;
+  readonly configuredMinRr: number;
+  readonly configuredTargetRr: number;
+  readonly meetsConfiguredMinRr: boolean;
+  readonly lotSizeLots: number;
+  readonly approvedLotSizeLots: number | null;
+  readonly accountBalance: number;
+  readonly configuredRiskPercent: number;
+  readonly monetaryRiskUsd: number;
+  readonly actualRiskPercent: number;
+  readonly accountCurrency: string;
+  readonly isBrokerVerified: boolean;
+  readonly isSizingApproved: boolean;
+  readonly sizingStatusLabel: string;
+  readonly sizingVerificationNote: string;
+  readonly potentialProfitTp1Usd: number;
+  readonly potentialProfitTp2Usd: number;
+  readonly potentialProfitTp3Usd: number | null;
+  readonly proposedExpiryUtc: string;
+  readonly proposedExpiryCat: string;
+  readonly expiryRationale: string;
+  readonly confidenceScore: number;
+  readonly confidenceBand: 'LOW' | 'MODERATE' | 'HIGH' | 'BLOCKED';
+  readonly technicalJustification: string;
+  readonly confirmationRequired: string;
+  readonly invalidationCondition: string;
+  readonly activationConditions: ReadonlyArray<string>;
+  readonly satisfiedConditionsCount: number;
+  readonly totalConditionsCount: number;
+  readonly qualityChecklist: ReadonlyArray<OrderQualityCriterion>;
+  readonly ruleAudit: BreakoutAndLiquidityGuardAudit;
+  readonly isTechnicallyValid: boolean;
+  readonly isActionableInCurrentMode: boolean;
+  readonly isBlockedByDuplicate: boolean;
+  readonly isBlockedByRiskLimit: boolean;
+  readonly blockingReasons: ReadonlyArray<string>;
+  readonly strategyId: string;
+  readonly strategyName: string;
+  readonly strategyVersion: string;
+  readonly deploymentId: string;
+  readonly isExperimentalPreview: boolean;
+  readonly manualMt5OrderTicket: string;
+}
+
+export interface IntelligentOrderGeneratorReport {
+  readonly symbol: string;
+  readonly timeframe: TimeframeCode;
+  readonly generatedAtUtc: string;
+  readonly generatedAtCat: string;
+  readonly recommendationHash: string;
+  readonly stage: OrderGeneratorStage;
+  readonly stageHeadline: string;
+  readonly stageSubtext: string;
+  readonly opportunityMode: OpportunityDetectionMode;
+  readonly dataFreshness: {
+    readonly isReliable: boolean;
+    readonly operationalLabel: string;
+    readonly h4TimestampUtc: string | null;
+    readonly h1TimestampUtc: string | null;
+    readonly m15TimestampUtc: string | null;
+    readonly warning: string | null;
+  };
+  readonly strategyContext: {
+    readonly strategyId: string;
+    readonly strategyName: string;
+    readonly strategyVersion: string;
+    readonly deploymentId: string;
+    readonly isExperimentalPreview: boolean;
+    readonly minRiskReward: number;
+    readonly targetRMultiple: number;
+  };
+  readonly buyPlan: IntelligentTradeOrderPlan | null;
+  readonly sellPlan: IntelligentTradeOrderPlan | null;
+  readonly comparisonSummary: {
+    readonly bothPlansValid: boolean;
+    readonly favoredDirection: 'BUY' | 'SELL' | 'NEUTRAL';
+    readonly reason: string;
+  };
+  readonly waitBrief: {
+    readonly bannerText: string;
+    readonly whyWait: string;
+    readonly buyActivationSummary: string;
+    readonly sellActivationSummary: string;
+    readonly cannotCalculateLevelsReason: string | null;
+  };
+  readonly marketMechanics: MultiTimeframeMarketMechanics;
+  readonly externalPendingEvaluations: ReadonlyArray<ExternalPendingOrderEvaluation>;
+  readonly monitoringTriggers: ReadonlyArray<OrderMonitoringAlertTrigger>;
+  readonly combinedRiskSummary: {
+    readonly existingOpenPositionsCount: number;
+    readonly existingPendingOrdersCount: number;
+    readonly unverifiedPendingLotsCount: number;
+    readonly openRiskUsd: number;
+    readonly proposedRiskUsd: number;
+    readonly combinedRiskUsd: number;
+    readonly combinedRiskPercent: number;
+    readonly maxDailyDrawdownPercent: number;
+    readonly exceedsDailyCap: boolean;
+    readonly summary: string;
+  };
+  readonly nonAutonomousNotice: string;
+}
+
+export type OrderJournalUserDecision = 'PENDING_REVIEW' | 'ACCEPTED' | 'REJECTED';
+export type OrderJournalOutcome =
+  | 'UNRESOLVED'
+  | 'WIN'
+  | 'LOSS'
+  | 'BREAKEVEN'
+  | 'INVALIDATED'
+  | 'EXPIRED'
+  | 'NOT_TAKEN';
+
+export interface OrderRecommendationJournalEntry {
+  readonly id: string;
+  readonly recommendationHash: string;
+  readonly recordedAtUtc: string;
+  readonly recordedAtCat: string;
+  readonly symbol: string;
+  readonly stage: OrderGeneratorStage;
+  readonly opportunityMode: OpportunityDetectionMode;
+  readonly setupClassification: OrderSetupClassification;
+  readonly orderType: PendingOrderType | 'CONDITIONAL_BOTH' | 'NONE';
+  readonly direction: 'BUY' | 'SELL' | 'WAIT';
+  readonly currentPrice: number;
+  readonly entryPrice: number | null;
+  readonly stopLoss: number | null;
+  readonly tp1: number | null;
+  readonly tp2: number | null;
+  readonly tp3: number | null;
+  readonly lotSizeLots: number | null;
+  readonly monetaryRiskUsd: number | null;
+  readonly isBrokerVerified: boolean;
+  readonly strategyId: string;
+  readonly strategyName: string;
+  readonly strategyVersion: string;
+  readonly isExperimentalPreview: boolean;
+  readonly confidenceScore: number;
+  readonly marketConditionsSummary: string;
+  readonly technicalJustification: string;
+  readonly whatChangedFromPrevious: string | null;
+  readonly userDecision: OrderJournalUserDecision;
+  readonly outcome: OrderJournalOutcome;
+  readonly realizedPnlUsd: number | null;
+  readonly outcomeNotes: string | null;
+  readonly isHistoricalLessonSeed?: boolean;
+  readonly lessonTag?: string;
+}
+
 

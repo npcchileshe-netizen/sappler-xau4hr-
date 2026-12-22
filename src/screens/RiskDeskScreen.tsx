@@ -19,6 +19,7 @@ import { useArgonStore } from '../store/useArgonStore';
 import { QUICK_8_SYMBOLS } from '../data/seedData';
 import { computeRealTimeAtrReport, detectSupportResistance } from '../engine/argonAnalysisEngine';
 import {
+  calculateCombinedPendingExposure,
   calculateOpenTradesExposure,
   calculatePositionSize,
   calculateStopLossFromLotSize,
@@ -31,6 +32,7 @@ import {
   getDefaultBrokerSpec,
   getUnitLabel,
 } from '../engine/calculations';
+import { auditStopLossAgainstLiquidityPools } from '../engine/intelligence/marketMechanicsEngine';
 import { TIMEFRAME_SPECS, type PositionType } from '../types/argon';
 import { ensureArray } from '../utils/safeData';
 import {
@@ -57,6 +59,7 @@ export function RiskDeskScreen() {
     brokerSpecsBySymbol,
     pendingRiskDeskTransfer,
     trades,
+    externalPendingOrders,
     activeStrategyDeployment,
     updateRiskSettings,
     updateBrokerSpec,
@@ -273,6 +276,62 @@ export function RiskDeskScreen() {
     capitalBase * (MAX_SINGLE_TRADE_POLICY_PCT / 100);
   const maxDailyDrawdownUsd =
     capitalBase * (riskSettings.maxDailyDrawdownPercent / 100);
+
+  const combinedPendingExposure = useMemo(
+    () =>
+      calculateCombinedPendingExposure({
+        openRiskUsd: openExposure.totalOpenRiskUsd,
+        openCount: openExposure.totalOpenCount,
+        pendingOrders: ensureArray(externalPendingOrders),
+        symbol: instrument.symbol,
+        proposedDirection: direction,
+        proposedEntryPrice: entryNum,
+        proposedRiskUsd: verifiedCalc.isCalculable
+          ? verifiedCalc.actualRiskAtRoundedLot || verifiedCalc.monetaryRisk
+          : 0,
+        proposedOrdersCount: 1,
+        capitalBase,
+        maxDailyDrawdownPercent: riskSettings.maxDailyDrawdownPercent,
+        contractSize: brokerSpec.contractSize ?? 100,
+      }),
+    [
+      openExposure,
+      externalPendingOrders,
+      instrument.symbol,
+      direction,
+      entryNum,
+      verifiedCalc,
+      capitalBase,
+      riskSettings.maxDailyDrawdownPercent,
+      brokerSpec.contractSize,
+    ]
+  );
+
+  const slLiquidityAudit = useMemo(
+    () =>
+      auditStopLossAgainstLiquidityPools({
+        direction,
+        entryPrice: entryNum,
+        stopLoss: slNum,
+        invalidationLevel:
+          pendingRiskDeskTransfer &&
+          pendingRiskDeskTransfer.symbol === instrument.symbol &&
+          pendingRiskDeskTransfer.direction === direction
+            ? pendingRiskDeskTransfer.invalidationLevel
+            : direction === 'BUY'
+              ? slNum + Math.max(0.5, Math.abs(entryNum - slNum) * 0.1)
+              : slNum - Math.max(0.5, Math.abs(entryNum - slNum) * 0.1),
+        atr: xauAnalysisReport?.atrH4 ?? 18,
+        decimalPlaces: instrument.decimalPlaces,
+        liquidity: xauAnalysisReport?.intelligence?.liquidity,
+        mechanics: xauAnalysisReport?.intelligence?.marketMechanics,
+        protectedSwingLevel:
+          pendingRiskDeskTransfer && pendingRiskDeskTransfer.direction === direction
+            ? pendingRiskDeskTransfer.invalidationLevel
+            : null,
+      }),
+    [direction, entryNum, slNum, pendingRiskDeskTransfer, instrument, xauAnalysisReport]
+  );
 
   const riskConclusion = useMemo(
     () =>
@@ -748,6 +807,50 @@ export function RiskDeskScreen() {
             </div>
           </div>
         )}
+
+        {/* 22 Dec 2026 Rules D & E: Combined Pending/Duplicate Exposure + SL Liquidity-Pool Audit */}
+        <div className="px-4 py-2.5 border-t border-[#1E293B] bg-[#090D1A]/75 grid grid-cols-1 md:grid-cols-2 gap-2.5 text-[11px]">
+          <div
+            className={`rounded-lg border px-3 py-2 ${
+              combinedPendingExposure.duplicateDetected || combinedPendingExposure.exceedsDailyCap
+                ? 'border-[#FF3366]/45 bg-[#FF3366]/10 text-[#FCA5A5]'
+                : combinedPendingExposure.unverifiedPendingCount > 0
+                  ? 'border-[#FFD700]/40 bg-[#FFD700]/8 text-[#FDE68A]'
+                  : 'border-[#1E293B] bg-[#111827] text-[#CBD5E1]'
+            }`}
+          >
+            <div className="font-mono font-extrabold text-[10px] uppercase tracking-wider mb-0.5">
+              Rule D · Combined Open + Pending Exposure
+            </div>
+            <div>
+              {combinedPendingExposure.openCount} open + {combinedPendingExposure.activePendingCount} confirmed pending + 1 proposed ={' '}
+              <strong className="text-[#F8FAFC] font-mono">
+                {formatUsd(combinedPendingExposure.totalCombinedRiskUsd)} ({combinedPendingExposure.totalCombinedRiskPercent.toFixed(2)}%)
+              </strong>
+              {combinedPendingExposure.unverifiedPendingCount > 0
+                ? ` · ${combinedPendingExposure.unverifiedPendingCount} pending MT5 order lot size unverified.`
+                : ''}
+            </div>
+            {combinedPendingExposure.duplicateReason && (
+              <div className="mt-1 font-semibold text-[#FF3366]">
+                {combinedPendingExposure.duplicateReason}
+              </div>
+            )}
+          </div>
+
+          <div
+            className={`rounded-lg border px-3 py-2 ${
+              !slLiquidityAudit.passed
+                ? 'border-[#FFD700]/45 bg-[#FFD700]/10 text-[#FDE68A]'
+                : 'border-[#00E676]/30 bg-[#00E676]/8 text-[#A7F3D0]'
+            }`}
+          >
+            <div className="font-mono font-extrabold text-[10px] uppercase tracking-wider mb-0.5">
+              Rule E · Technical Stop-Loss Placement Audit
+            </div>
+            <div>{slLiquidityAudit.detail}</div>
+          </div>
+        </div>
       </section>
 
       {/* =====================================================================

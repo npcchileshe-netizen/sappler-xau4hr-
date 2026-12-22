@@ -25,6 +25,10 @@ import { ModuleConclusionBar } from '../conclusions/ModuleConclusionBar';
 import { buildComparisonAndOosConclusion } from '../../engine/conclusions/strategyLabConclusions';
 import { buildDataProvenanceBundle } from '../../engine/strategyLab/evaluator';
 import {
+  runBreakoutRulesBeforeAfterComparison,
+  type BreakoutRulesBeforeAfterReport,
+} from '../../engine/strategyLab/breakoutRulesAudit';
+import {
   PROMOTION_STATUS_META,
   resolveEffectivePromotionStatus,
 } from '../../engine/strategyLab/validationEngine';
@@ -142,6 +146,7 @@ export function ComparisonTab() {
   const {
     strategies,
     paperState,
+    defaultCostProfile,
     backtestDateRange,
     setBacktestDateRange,
     lastComparisonReport,
@@ -172,6 +177,8 @@ export function ComparisonTab() {
   );
   const [inspectedRowId, setInspectedRowId] = useState<string | null>(null);
   const [gateFeedback, setGateFeedback] = useState<string | null>(null);
+  const [beforeAfterReport, setBeforeAfterReport] =
+    useState<BreakoutRulesBeforeAfterReport | null>(null);
 
   const primaryStrategy = strategies[0];
   const liveProvenance = useMemo(
@@ -1368,6 +1375,136 @@ export function ComparisonTab() {
           </section>
         </>
       )}
+
+      {/* 22 Dec 2026 Breakout & Sweep-Reclaim Rules: Controlled Before vs After Historical Validation */}
+      <section className="bg-[#111827] border border-[#283548] rounded-xl p-4 space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-[10px] font-mono font-extrabold uppercase tracking-wider text-[#11CDEF]">
+              22 Dec 2026 Strategy Improvement · Performance Measurement
+            </div>
+            <h3 className="text-xs sm:text-sm font-extrabold text-[#F8FAFC] mt-0.5">
+              Before vs. After Breakout &amp; Reclaim Confirmation Rules (Historical Backtest)
+            </h3>
+            <p className="text-[11px] text-[#94A3B8] mt-0.5">
+              Compares preserved V0 Baseline against V0 + Rules A–C (closed-bar displacement, retest hold, and opposing liquidity-sweep reclaim filter) over identical verified candles without altering V0.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              const baseline =
+                strategies.find((s) => s.optimizationRole === 'BASELINE') ?? strategies[0];
+              if (!baseline) return;
+              const audit = runBreakoutRulesBeforeAfterComparison({
+                baselineStrategy: baseline,
+                seriesCache: seriesCache ?? {},
+                costProfile: defaultCostProfile,
+                dateRange: backtestDateRange,
+              });
+              setBeforeAfterReport(audit);
+            }}
+            className="px-3.5 py-2 rounded-lg bg-[#5E72E4] hover:bg-[#4F63D6] text-white text-xs font-extrabold inline-flex items-center gap-1.5 cursor-pointer"
+          >
+            <Play className="w-3.5 h-3.5" />
+            <span>Run Before vs. After Audit</span>
+          </button>
+        </div>
+
+        {beforeAfterReport && (
+          <div className="space-y-3 pt-2 border-t border-[#1E293B]">
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 font-mono text-xs">
+              <div className="rounded-lg bg-[#090D1A] border border-[#1E293B] p-2.5">
+                <div className="text-[10px] text-[#64748B]">False Breakout Freq.</div>
+                <div className="text-sm font-extrabold text-[#FF3366]">
+                  {beforeAfterReport.telemetry.falseBreakoutFrequencyPct !== null
+                    ? `${beforeAfterReport.telemetry.falseBreakoutFrequencyPct}%`
+                    : '—'}
+                </div>
+              </div>
+              <div className="rounded-lg bg-[#090D1A] border border-[#1E293B] p-2.5">
+                <div className="text-[10px] text-[#64748B]">Liquidity Sweep Freq.</div>
+                <div className="text-sm font-extrabold text-[#FFD700]">
+                  {beforeAfterReport.telemetry.liquiditySweepFrequencyPct !== null
+                    ? `${beforeAfterReport.telemetry.liquiditySweepFrequencyPct}%`
+                    : '—'}
+                </div>
+              </div>
+              <div className="rounded-lg bg-[#090D1A] border border-[#1E293B] p-2.5">
+                <div className="text-[10px] text-[#64748B]">Successful Retest Rate</div>
+                <div className="text-sm font-extrabold text-[#00E676]">
+                  {beforeAfterReport.telemetry.successfulRetestRatePct !== null
+                    ? `${beforeAfterReport.telemetry.successfulRetestRatePct}%`
+                    : '—'}
+                </div>
+              </div>
+              <div className="rounded-lg bg-[#090D1A] border border-[#1E293B] p-2.5">
+                <div className="text-[10px] text-[#64748B]">Delta Net R / DD</div>
+                <div className="text-sm font-extrabold text-[#11CDEF]">
+                  {fmtSigned(beforeAfterReport.deltaNetR, 'R')} / ΔDD{' '}
+                  {fmtSigned(beforeAfterReport.deltaMaxDrawdownR, 'R')}
+                </div>
+              </div>
+            </div>
+
+            <div className="overflow-x-auto">
+              <table className="w-full text-left border-collapse text-[11px] font-mono tabular-nums">
+                <thead className="text-[10px] uppercase tracking-wider text-[#64748B] border-b border-[#1E293B]">
+                  <tr>
+                    <th className="py-1.5 pr-2">Configuration</th>
+                    <th className="py-1.5 px-2 text-right">Trades</th>
+                    <th className="py-1.5 px-2 text-right">Win Rate</th>
+                    <th className="py-1.5 px-2 text-right">PF</th>
+                    <th className="py-1.5 px-2 text-right">Exp</th>
+                    <th className="py-1.5 px-2 text-right">Net R</th>
+                    <th className="py-1.5 px-2 text-right">Max DD</th>
+                    <th className="py-1.5 pl-2 text-right">OOS Exp</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-[#1E293B]">
+                  {[
+                    { label: 'BEFORE (V0 Baseline)', row: beforeAfterReport.beforeRow },
+                    { label: 'AFTER (+ Rules A–C Filter)', row: beforeAfterReport.afterRow },
+                  ].map(({ label, row }) => (
+                    <tr key={label}>
+                      <td className="py-1.5 pr-2 text-[#F8FAFC] font-bold">{label}</td>
+                      <td className="py-1.5 px-2 text-right">{row.fullMetrics.totalClosedTrades}</td>
+                      <td className="py-1.5 px-2 text-right">
+                        {row.fullMetrics.winRatePct !== null
+                          ? `${row.fullMetrics.winRatePct.toFixed(1)}%`
+                          : '—'}
+                      </td>
+                      <td className="py-1.5 px-2 text-right">
+                        {row.fullMetrics.profitFactor !== null
+                          ? row.fullMetrics.profitFactor.toFixed(2)
+                          : '—'}
+                      </td>
+                      <td className="py-1.5 px-2 text-right">
+                        {fmtSigned(row.fullMetrics.expectancyR, 'R')}
+                      </td>
+                      <td className="py-1.5 px-2 text-right">
+                        {fmtSigned(row.fullMetrics.totalNetR, 'R')}
+                      </td>
+                      <td className="py-1.5 px-2 text-right text-[#FF3366]">
+                        -{row.fullMetrics.maxDrawdownR.toFixed(2)}R
+                      </td>
+                      <td className="py-1.5 pl-2 text-right text-[#11CDEF]">
+                        {fmtSigned(row.outOfSampleMetrics?.expectancyR ?? null, 'R')} (
+                        {row.outOfSampleMetrics?.totalClosedTrades ?? 0}t)
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+
+            <div className="rounded-lg border border-[#FFD700]/35 bg-[#FFD700]/8 px-3 py-2 text-[11px] text-[#FDE68A]">
+              {beforeAfterReport.sampleSufficiencyWarning}
+            </div>
+            <p className="text-[11px] text-[#CBD5E1]">{beforeAfterReport.verdictSummary}</p>
+          </div>
+        )}
+      </section>
     </div>
   );
 }

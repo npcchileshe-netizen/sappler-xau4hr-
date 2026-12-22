@@ -45,14 +45,18 @@ import {
   type ActiveStrategyRuntimeInfo,
   type AnalysisContextMeta,
   type BrokerSpecificationProfile,
+  type ExternalPendingOrder,
   type IntelligenceEngineMode,
   type ManualSRLevel,
   type ModuleProvenance,
+  type OpportunityDetectionMode,
   type Phase3IntelligenceSnapshot,
   type PrimaryIndicatorsReadinessReport,
   type UnifiedSRHierarchy,
   type UnifiedSRTierLevel,
 } from './intelligence/types';
+import { buildMultiTimeframeMarketMechanics } from './intelligence/marketMechanicsEngine';
+import { buildIntelligentOrderGeneratorReport } from './intelligence/orderGeneratorEngine';
 import {
   buildMarketSnapshot,
   type MarketSnapshotReport,
@@ -359,6 +363,9 @@ export interface XauAnalysisInput {
   engineMode?: IntelligenceEngineMode;
   marketSnapshot?: MarketSnapshotReport;
   activeStrategy?: import('./strategyLab/types').ActiveStrategyDeploymentRecord | null;
+  opportunityMode?: OpportunityDetectionMode;
+  externalPendingOrders?: ReadonlyArray<ExternalPendingOrder>;
+  previewStrategy?: import('./strategyLab/types').StrategyVersion | null;
 }
 
 export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAnalysisReport {
@@ -1715,6 +1722,55 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
     activeStrategy,
   });
 
+  const marketMechanics = buildMultiTimeframeMarketMechanics({
+    symbol: instrument.symbol,
+    decimalPlaces: dp,
+    h4Candles: trueH4Candles.slice(-80),
+    h1Candles: h1Candles.slice(-80),
+    m15Candles: m15Candles.slice(-80),
+    marketStructure,
+    supportResistance,
+    liquidity,
+    multiTimeframe,
+  });
+
+  const orderGenerator = buildIntelligentOrderGeneratorReport({
+    symbol: instrument.symbol,
+    timeframe: primaryTimeframe,
+    currentPrice: price,
+    decimalPlaces: dp,
+    category: instrument.category,
+    dataReliable: isDataReliable,
+    operationalLabel: isDataReliable
+      ? connectionState.status === 'CACHED'
+        ? 'CACHED DATA'
+        : 'LIVE DATA'
+      : 'STALE DATA',
+    atrH4,
+    atrH1,
+    atrM15,
+    ema20: marketStructure.indicatorReadiness.ema20.value,
+    ema50: marketStructure.indicatorReadiness.ema50.value,
+    marketStructure,
+    supportResistance,
+    liquidity,
+    amd,
+    multiTimeframe,
+    tradeSetup,
+    tradingScenarios,
+    marketMechanics,
+    h4Candles: trueH4Candles.slice(-80),
+    h1Candles: h1Candles.slice(-80),
+    m15Candles: m15Candles.slice(-80),
+    riskSettings: input.riskSettings,
+    brokerSpec: input.brokerSpec ?? undefined,
+    openTrades: input.openTrades,
+    externalPendingOrders: input.externalPendingOrders,
+    opportunityMode: input.opportunityMode ?? 'AGGRESSIVE',
+    activeStrategy,
+    previewStrategy: input.previewStrategy ?? null,
+  });
+
   const activeStrategyInfo: ActiveStrategyRuntimeInfo | undefined = activeStrategy
     ? Object.freeze({
         deploymentId: activeStrategy.deploymentId,
@@ -1763,6 +1819,8 @@ export function runXauTechnicalAnalysis(input: XauAnalysisInput): XauTechnicalAn
     multiTimeframe,
     tradeSetup,
     tradingScenarios,
+    marketMechanics,
+    orderGenerator,
     shadowComparison,
   };
 

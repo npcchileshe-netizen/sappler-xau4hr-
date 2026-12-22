@@ -583,6 +583,97 @@ export function calculateOpenTradesExposure(params: {
   });
 }
 
+export interface CombinedPendingExposureSummary {
+  readonly openCount: number;
+  readonly openRiskUsd: number;
+  readonly activePendingCount: number;
+  readonly verifiedPendingRiskUsd: number;
+  readonly unverifiedPendingCount: number;
+  readonly proposedOrdersCount: number;
+  readonly proposedRiskUsd: number;
+  readonly totalCombinedRiskUsd: number;
+  readonly totalCombinedRiskPercent: number;
+  readonly duplicateDetected: boolean;
+  readonly duplicateReason: string | null;
+  readonly exceedsDailyCap: boolean;
+}
+
+export function calculateCombinedPendingExposure(params: {
+  readonly openRiskUsd: number;
+  readonly openCount: number;
+  readonly pendingOrders: ReadonlyArray<{
+    readonly id: string;
+    readonly symbol: string;
+    readonly orderType: 'BUY_STOP' | 'BUY_LIMIT' | 'SELL_STOP' | 'SELL_LIMIT';
+    readonly entryPrice: number;
+    readonly stopLoss: number;
+    readonly lotSize: number | null;
+    readonly lotSizeVerified: boolean;
+    readonly active: boolean;
+  }>;
+  readonly symbol: string;
+  readonly proposedDirection: 'BUY' | 'SELL';
+  readonly proposedEntryPrice: number;
+  readonly proposedRiskUsd: number;
+  readonly proposedOrdersCount?: number;
+  readonly capitalBase: number;
+  readonly maxDailyDrawdownPercent: number;
+  readonly contractSize?: number;
+}): CombinedPendingExposureSummary {
+  const activeSameSym = params.pendingOrders.filter(
+    (o) => o.active && o.symbol.toUpperCase() === params.symbol.toUpperCase()
+  );
+  const contractSize = Math.max(1, params.contractSize ?? 100);
+  let verifiedPendingRiskUsd = 0;
+  let unverifiedPendingCount = 0;
+  const duplicates: string[] = [];
+
+  for (const ord of activeSameSym) {
+    if (ord.lotSize !== null && ord.lotSize > 0 && ord.lotSizeVerified) {
+      verifiedPendingRiskUsd += Math.abs(ord.entryPrice - ord.stopLoss) * ord.lotSize * contractSize;
+    } else {
+      unverifiedPendingCount++;
+    }
+    const ordIsBuy = ord.orderType === 'BUY_STOP' || ord.orderType === 'BUY_LIMIT';
+    const sameSide =
+      (params.proposedDirection === 'BUY' && ordIsBuy) ||
+      (params.proposedDirection === 'SELL' && !ordIsBuy);
+    if (sameSide && Math.abs(ord.entryPrice - params.proposedEntryPrice) <= 45) {
+      duplicates.push(`${ord.orderType.replace('_', ' ')} @ ${ord.entryPrice.toFixed(2)}`);
+    }
+  }
+
+  const proposedCount = Math.max(0, Math.floor(params.proposedOrdersCount ?? 1));
+  const totalProposedRisk = Math.max(0, params.proposedRiskUsd) * Math.max(1, proposedCount);
+  const totalCombinedRiskUsd = Number(
+    (Math.max(0, params.openRiskUsd) + verifiedPendingRiskUsd + totalProposedRisk).toFixed(2)
+  );
+  const safeCap = Math.max(1, params.capitalBase);
+  const totalCombinedRiskPercent = Number(((totalCombinedRiskUsd / safeCap) * 100).toFixed(2));
+  const duplicateDetected = duplicates.length > 0 || proposedCount > 1;
+  const duplicateReason =
+    duplicates.length > 0
+      ? `Matches active confirmed pending order (${duplicates.join(', ')}) — avoid duplicate exposure unless combined risk is explicitly approved.`
+      : proposedCount > 1
+        ? `${proposedCount} duplicate proposed orders compound total risk to $${totalProposedRisk.toFixed(2)}.`
+        : null;
+
+  return Object.freeze({
+    openCount: params.openCount,
+    openRiskUsd: Number(Math.max(0, params.openRiskUsd).toFixed(2)),
+    activePendingCount: activeSameSym.length,
+    verifiedPendingRiskUsd: Number(verifiedPendingRiskUsd.toFixed(2)),
+    unverifiedPendingCount,
+    proposedOrdersCount: proposedCount,
+    proposedRiskUsd: Number(totalProposedRisk.toFixed(2)),
+    totalCombinedRiskUsd,
+    totalCombinedRiskPercent,
+    duplicateDetected,
+    duplicateReason,
+    exceedsDailyCap: totalCombinedRiskPercent > params.maxDailyDrawdownPercent,
+  });
+}
+
 /**
  * Shared verified sizing engine used identically by BOTH RiskDeskScreen and
  * FloatingPositionCalculatorOverlay. Validates all required account, setup,

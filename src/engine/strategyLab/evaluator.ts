@@ -1091,6 +1091,60 @@ export function evaluateStrategyAtBar(input: StrategyEvaluationInput): StrategyE
     entryConfirmDetail
   );
 
+  // 6B. OPTIONAL 22 DEC 2026 BREAKOUT & RECLAIM CONFIRMATION RULES (dormant unless explicitly enabled; V0 untouched)
+  if (rules.enforceBreakoutReclaimRules && candidateDirection) {
+    const closedPrimary = input.primaryCandles.filter((c) => c.isComplete !== false);
+    const prevBars = closedPrimary.slice(-7);
+    const barRange = Math.max(latestBar.high - latestBar.low, 1e-6);
+    const bodyRatio = Math.abs(latestBar.close - latestBar.open) / barRange;
+    const closeStrongDir =
+      candidateDirection === 'BUY'
+        ? latestBar.close > latestBar.open && bodyRatio >= 0.42
+        : latestBar.close < latestBar.open && bodyRatio >= 0.42;
+
+    // Detect immediate opposing sweep-and-reclaim trap (e.g., broke below support then reclaimed back above before SELL)
+    const priorWindow = closedPrimary.slice(
+      Math.max(0, closedPrimary.length - 23),
+      Math.max(0, closedPrimary.length - 5)
+    );
+    const priorLow = priorWindow.length >= 4 ? Math.min(...priorWindow.map((b) => b.low)) : null;
+    const priorHigh = priorWindow.length >= 4 ? Math.max(...priorWindow.map((b) => b.high)) : null;
+
+    let failedBreakoutReclaimTrap = false;
+    if (candidateDirection === 'SELL' && priorLow !== null && prevBars.length >= 3) {
+      const sweptBelow = prevBars.slice(0, -1).some((b) => b.low < priorLow - atr * 0.08);
+      const reclaimedAbove = latestBar.close > priorLow + atr * 0.05;
+      failedBreakoutReclaimTrap = sweptBelow && reclaimedAbove;
+    } else if (candidateDirection === 'BUY' && priorHigh !== null && prevBars.length >= 3) {
+      const sweptAbove = prevBars.slice(0, -1).some((b) => b.high > priorHigh + atr * 0.08);
+      const reclaimedBelow = latestBar.close < priorHigh - atr * 0.05;
+      failedBreakoutReclaimTrap = sweptAbove && reclaimedBelow;
+    }
+
+    const alignedBosObj =
+      primaryFeat.recentBos &&
+      ((candidateDirection === 'BUY' && primaryFeat.recentBos.direction === 'BULLISH') ||
+        (candidateDirection === 'SELL' && primaryFeat.recentBos.direction === 'BEARISH'))
+        ? primaryFeat.recentBos
+        : null;
+    const retestOrDisplacementOk = Boolean(
+      closeStrongDir && (alignedBosObj?.retested || !alignedBosObj || alignedBosObj.barsAgo >= 1)
+    );
+    const breakoutRuleOk = !failedBreakoutReclaimTrap && retestOrDisplacementOk;
+
+    recordRule(
+      'BREAKOUT_RECLAIM_GUARD',
+      'Breakout Confirmation & Sweep-Reclaim Guard (Rules A–C)',
+      'REQUIRED',
+      breakoutRuleOk,
+      failedBreakoutReclaimTrap
+        ? `Blocked: opposing liquidity sweep + reclaim of broken ${candidateDirection === 'SELL' ? 'support' : 'resistance'} detected (failed breakout trap).`
+        : !retestOrDisplacementOk
+          ? 'Blocked: breakout lacks closed-bar displacement or post-break retest hold.'
+          : 'Breakout displacement, retest/hold, and non-reclaim checks passed.'
+    );
+  }
+
   // 7. NEWS RESTRICTION CHECK (never fabricates historical macro releases)
   if (input.newsReplayMode === 'HISTORICAL_UNAVAILABLE' && rules.newsRestriction !== 'IGNORE_NEWS') {
     recordRule(

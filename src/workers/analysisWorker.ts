@@ -42,12 +42,23 @@ function buildCacheKey(input: XauAnalysisInput, context: AnalysisContextMeta): s
     input.activeStrategy && 'deploymentId' in input.activeStrategy
       ? `${input.activeStrategy.deploymentId}:${input.activeStrategy.strategyId}:${input.activeStrategy.strategyVersion}:${input.activeStrategy.rulesSnapshot.minRiskReward}:${input.activeStrategy.rulesSnapshot.targetRMultiple}:${input.activeStrategy.rulesSnapshot.emaFastPeriod}/${input.activeStrategy.rulesSnapshot.emaSlowPeriod}:${input.activeStrategy.rulesSnapshot.stopLossAtrBuffer}`
       : context.activeStrategySignature ?? 'v0_default';
+  const previewSig = input.previewStrategy
+    ? `${input.previewStrategy.id}:${input.previewStrategy.version}:${input.previewStrategy.rules.minRiskReward}:${input.previewStrategy.rules.targetRMultiple}`
+    : 'nopreview';
+  const pendingSig = Array.isArray(input.externalPendingOrders)
+    ? input.externalPendingOrders
+        .map((o) => `${o.id}:${o.active}:${o.orderType}:${o.entryPrice}:${o.stopLoss}:${o.lotSize ?? ''}:${o.lotSizeVerified}`)
+        .join('|')
+    : 'nopending';
   const openCount = Array.isArray(input.openTrades) ? input.openTrades.length : 0;
   return [
     context.parameterVersion || ANALYTICAL_PARAMETER_VERSION,
     context.manualLevelsVersion,
     context.newsDataVersion,
     strategySig,
+    previewSig,
+    input.opportunityMode ?? 'AGGRESSIVE',
+    pendingSig,
     input.engineMode ?? 'SHADOW',
     context.symbol,
     context.timeframe,

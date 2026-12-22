@@ -113,6 +113,8 @@ export interface StrategyRulesConfig {
   readonly minRiskReward: number;
   readonly newsRestriction: NewsRestrictionPolicy;
   readonly cooldownBarsAfterExit: number;
+  /** Optional 22 Dec 2026 lesson filter: require closed-bar displacement + no immediate reclaim/sweep reversal on breakout entries. Default false preserves V0 unchanged. */
+  readonly enforceBreakoutReclaimRules?: boolean;
 }
 
 export interface StrategyVersion {

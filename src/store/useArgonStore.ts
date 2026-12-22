@@ -65,24 +65,35 @@ import {
   type BrokerSpecificationProfile,
   type DirectionalSetupScenario,
   type EntryEligibilityStatus,
+  type ExternalPendingOrder,
   type ImmutableAlertSnapshotRecord,
   type IntelligenceEngineMode,
+  type IntelligentTradeOrderPlan,
   type ManualSRLevel,
   type MonitoredSurveillanceSetup,
   type NotificationDiagnosticsSnapshot,
   type NotificationEventAudioType,
+  type OpportunityDetectionMode,
+  type OrderJournalOutcome,
+  type OrderJournalUserDecision,
+  type OrderRecommendationJournalEntry,
   type RiskDeskTransferPayload,
   type ScenarioHistoryTransitionRecord,
   type SRZoneType,
   type SurveillanceLifecycleEvent,
   type SurveillanceSetupState,
 } from '../engine/intelligence/types';
+import {
+  createDefaultExternalPendingOrders,
+  createInitialOrderRecommendationJournal,
+  describeRecommendationChange,
+} from '../engine/intelligence/orderGeneratorEngine';
 import { loadStrategyLabStorage } from '../engine/strategyLab/storage';
 import {
   buildActiveStrategySignature,
   normalizeDeploymentState,
 } from '../engine/strategyLab/strategyManager';
-import type { ActiveStrategyDeploymentRecord } from '../engine/strategyLab/types';
+import type { ActiveStrategyDeploymentRecord, StrategyVersion } from '../engine/strategyLab/types';
 import type {
   AlertCondition,
   AlertDialogPrefill,
@@ -196,6 +207,129 @@ const SURVEILLANCE_SETUPS_KEY = 'sapphier_surveillance_setups_v1';
 const BROKER_SPECS_KEY = 'sapphier_broker_specs_v1';
 const IMMUTABLE_ALERT_SNAPSHOTS_KEY = 'sapphier_immutable_alert_snapshots_v1';
 const ACCURACY_WINDOW_KEY = 'sapphier_accuracy_window_v1';
+const OPPORTUNITY_MODE_KEY = 'sappler_opportunity_mode_v1';
+const EXTERNAL_PENDING_ORDERS_KEY = 'sappler_external_pending_orders_v1';
+const ORDER_JOURNAL_KEY = 'sappler_order_recommendation_journal_v1';
+
+function loadInitialOpportunityMode(): OpportunityDetectionMode {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return 'AGGRESSIVE';
+    const raw = window.localStorage.getItem(OPPORTUNITY_MODE_KEY);
+    if (raw === 'AGGRESSIVE' || raw === 'BALANCED' || raw === 'SELECTIVE') return raw;
+  } catch {
+    // ignore
+  }
+  return 'AGGRESSIVE';
+}
+
+function loadInitialExternalPendingOrders(): ExternalPendingOrder[] {
+  const defaults = createDefaultExternalPendingOrders();
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return defaults;
+    const raw = window.localStorage.getItem(EXTERNAL_PENDING_ORDERS_KEY);
+    if (!raw) return defaults;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return defaults;
+    const valid = parsed.filter(
+      (item): item is ExternalPendingOrder =>
+        Boolean(
+          item &&
+            typeof item === 'object' &&
+            typeof (item as ExternalPendingOrder).id === 'string' &&
+            typeof (item as ExternalPendingOrder).symbol === 'string' &&
+            Number.isFinite((item as ExternalPendingOrder).entryPrice) &&
+            Number.isFinite((item as ExternalPendingOrder).stopLoss)
+        )
+    );
+    return valid.length > 0 ? valid : defaults;
+  } catch {
+    return defaults;
+  }
+}
+
+function loadInitialOrderJournal(): OrderRecommendationJournalEntry[] {
+  const seed = createInitialOrderRecommendationJournal();
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return seed;
+    const raw = window.localStorage.getItem(ORDER_JOURNAL_KEY);
+    if (!raw) return seed;
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed) || parsed.length === 0) return seed;
+    const valid = parsed.filter(
+      (item): item is OrderRecommendationJournalEntry =>
+        Boolean(
+          item &&
+            typeof item === 'object' &&
+            typeof (item as OrderRecommendationJournalEntry).id === 'string' &&
+            typeof (item as OrderRecommendationJournalEntry).recommendationHash === 'string'
+        )
+    );
+    const hasLessonSeed = valid.some((e) => e.id === seed[0].id);
+    return hasLessonSeed ? valid.slice(0, 120) : [...valid.slice(0, 119), seed[0]];
+  } catch {
+    return seed;
+  }
+}
+
+function appendOrderRecommendationJournal(
+  existing: OrderRecommendationJournalEntry[],
+  nextReport: XauTechnicalAnalysisReport
+): OrderRecommendationJournalEntry[] {
+  const og = nextReport.intelligence?.orderGenerator;
+  if (!og || !og.dataFreshness.isReliable) return existing;
+  const latestNonSeed = existing.find((e) => !e.isHistoricalLessonSeed);
+  if (latestNonSeed && latestNonSeed.recommendationHash === og.recommendationHash) {
+    return existing;
+  }
+  const activePlan =
+    og.stage === 'BUY' ? og.buyPlan : og.stage === 'SELL' ? og.sellPlan : null;
+  const fallbackPlan = og.buyPlan ?? og.sellPlan;
+  const entry: OrderRecommendationJournalEntry = {
+    id: `oj_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    recommendationHash: og.recommendationHash,
+    recordedAtUtc: og.generatedAtUtc,
+    recordedAtCat: og.generatedAtCat,
+    symbol: og.symbol,
+    stage: og.stage,
+    opportunityMode: og.opportunityMode,
+    setupClassification:
+      activePlan?.setupClassification ??
+      (og.buyPlan || og.sellPlan ? 'CONDITIONAL_SETUP' : 'INVALIDATED_SETUP'),
+    orderType:
+      activePlan?.orderType ??
+      (og.buyPlan && og.sellPlan ? 'CONDITIONAL_BOTH' : 'NONE'),
+    direction: og.stage,
+    currentPrice: nextReport.currentPrice,
+    entryPrice: activePlan?.entryPrice ?? fallbackPlan?.entryPrice ?? null,
+    stopLoss: activePlan?.stopLoss ?? fallbackPlan?.stopLoss ?? null,
+    tp1: activePlan?.tp1 ?? fallbackPlan?.tp1 ?? null,
+    tp2: activePlan?.tp2 ?? fallbackPlan?.tp2 ?? null,
+    tp3: activePlan?.tp3 ?? fallbackPlan?.tp3 ?? null,
+    lotSizeLots: activePlan?.lotSizeLots ?? fallbackPlan?.lotSizeLots ?? null,
+    monetaryRiskUsd: activePlan?.monetaryRiskUsd ?? fallbackPlan?.monetaryRiskUsd ?? null,
+    isBrokerVerified: activePlan?.isBrokerVerified ?? fallbackPlan?.isBrokerVerified ?? false,
+    strategyId: og.strategyContext.strategyId,
+    strategyName: og.strategyContext.strategyName,
+    strategyVersion: og.strategyContext.strategyVersion,
+    isExperimentalPreview: og.strategyContext.isExperimentalPreview,
+    confidenceScore:
+      activePlan?.confidenceScore ??
+      Math.max(og.buyPlan?.confidenceScore ?? 0, og.sellPlan?.confidenceScore ?? 0),
+    marketConditionsSummary: og.marketMechanics.crossTimeframeSummary,
+    technicalJustification:
+      activePlan?.technicalJustification ?? og.waitBrief.whyWait,
+    whatChangedFromPrevious: describeRecommendationChange(latestNonSeed, og),
+    userDecision: 'PENDING_REVIEW',
+    outcome: 'UNRESOLVED',
+    realizedPnlUsd: null,
+    outcomeNotes: null,
+  };
+  const seeds = existing.filter((e) => e.isHistoricalLessonSeed);
+  const nonSeeds = [entry, ...existing.filter((e) => !e.isHistoricalLessonSeed)].slice(0, 115);
+  const next = [...nonSeeds, ...seeds];
+  saveJsonStorage(ORDER_JOURNAL_KEY, next);
+  return next;
+}
 
 interface PersistedGeneralPreferences {
   selectedSymbol: string;
@@ -605,6 +739,24 @@ interface ArgonState {
     triggerRecompute?: boolean
   ) => void;
 
+  // Intelligent Trade Order Generator & 22 Dec 2026 Strategy Improvement
+  opportunityDetectionMode: OpportunityDetectionMode;
+  orderGeneratorPreviewStrategyId: string | null;
+  externalPendingOrders: ExternalPendingOrder[];
+  orderRecommendationJournal: OrderRecommendationJournalEntry[];
+  setOpportunityDetectionMode: (mode: OpportunityDetectionMode) => void;
+  setOrderGeneratorPreviewStrategyId: (strategyId: string | null) => void;
+  upsertExternalPendingOrder: (order: ExternalPendingOrder) => void;
+  removeExternalPendingOrder: (id: string) => void;
+  recordOrderJournalDecision: (id: string, decision: OrderJournalUserDecision) => void;
+  recordOrderJournalOutcome: (
+    id: string,
+    outcome: OrderJournalOutcome,
+    realizedPnlUsd?: number | null,
+    outcomeNotes?: string | null
+  ) => void;
+  sendOrderPlanToRiskDesk: (plan: IntelligentTradeOrderPlan) => boolean;
+
   // Module 7: On-Demand Cached AI Market Commentary & MTF Loader
   aiCommentaryCache: Record<string, AiMarketCommentaryResponse>;
   aiCommentaryLoading: boolean;
@@ -815,6 +967,146 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
     if (triggerRecompute) {
       get().recomputeAnalysis();
     }
+  },
+
+  opportunityDetectionMode: loadInitialOpportunityMode(),
+  orderGeneratorPreviewStrategyId: null,
+  externalPendingOrders: loadInitialExternalPendingOrders(),
+  orderRecommendationJournal: loadInitialOrderJournal(),
+
+  setOpportunityDetectionMode: (mode) => {
+    try {
+      if (typeof window !== 'undefined' && window.localStorage) {
+        window.localStorage.setItem(OPPORTUNITY_MODE_KEY, mode);
+      }
+    } catch {
+      // ignore
+    }
+    set({ opportunityDetectionMode: mode });
+    get().recomputeAnalysis();
+    get().pushToast({
+      title: `Opportunity Mode: ${mode}`,
+      message:
+        mode === 'AGGRESSIVE'
+          ? 'Aggressive detection active (proactive developing setups; configured risk caps unchanged).'
+          : mode === 'BALANCED'
+            ? 'Balanced detection active (stronger structural and confirmation filters).'
+            : 'Selective detection active (high-confluence confirmed setups only).',
+      variant: 'info',
+    });
+  },
+
+  setOrderGeneratorPreviewStrategyId: (strategyId) => {
+    set({ orderGeneratorPreviewStrategyId: strategyId });
+    get().recomputeAnalysis();
+    get().pushToast({
+      title: strategyId ? 'Experimental Preview Active (Isolated)' : 'Using Active Production Strategy',
+      message: strategyId
+        ? 'Order Generator is previewing an isolated Strategy Lab draft. Production strategy remains untouched.'
+        : 'Order Generator synchronized back to the active deployed production strategy.',
+      variant: strategyId ? 'warning' : 'success',
+    });
+  },
+
+  upsertExternalPendingOrder: (order) => {
+    const s = get();
+    const existing = ensureArray(s.externalPendingOrders);
+    const idx = existing.findIndex((o) => o.id === order.id);
+    const next =
+      idx >= 0
+        ? existing.map((o, i) => (i === idx ? order : o))
+        : [order, ...existing];
+    saveJsonStorage(EXTERNAL_PENDING_ORDERS_KEY, next);
+    set({ externalPendingOrders: next });
+    get().recomputeAnalysis();
+    get().pushToast({
+      title: 'Confirmed Pending Order Saved',
+      message: `${order.symbol} ${order.orderType.replace('_', ' ')} @ ${order.entryPrice} (SL ${order.stopLoss}) updated for monitoring.`,
+      variant: 'info',
+    });
+  },
+
+  removeExternalPendingOrder: (id) => {
+    const s = get();
+    const next = ensureArray(s.externalPendingOrders).filter((o) => o.id !== id);
+    saveJsonStorage(EXTERNAL_PENDING_ORDERS_KEY, next);
+    set({ externalPendingOrders: next });
+    get().recomputeAnalysis();
+  },
+
+  recordOrderJournalDecision: (id, decision) => {
+    const s = get();
+    const next = ensureArray(s.orderRecommendationJournal).map((e) =>
+      e.id === id ? { ...e, userDecision: decision } : e
+    );
+    saveJsonStorage(ORDER_JOURNAL_KEY, next);
+    set({ orderRecommendationJournal: next });
+  },
+
+  recordOrderJournalOutcome: (id, outcome, realizedPnlUsd = null, outcomeNotes = null) => {
+    const s = get();
+    const next = ensureArray(s.orderRecommendationJournal).map((e) =>
+      e.id === id
+        ? {
+            ...e,
+            outcome,
+            realizedPnlUsd: realizedPnlUsd !== undefined ? realizedPnlUsd : e.realizedPnlUsd,
+            outcomeNotes: outcomeNotes !== undefined ? outcomeNotes : e.outcomeNotes,
+          }
+        : e
+    );
+    saveJsonStorage(ORDER_JOURNAL_KEY, next);
+    set({ orderRecommendationJournal: next });
+  },
+
+  sendOrderPlanToRiskDesk: (plan) => {
+    const s = get();
+    const baseScenario =
+      plan.direction === 'BUY'
+        ? s.xauAnalysisReport?.intelligence?.tradeSetup?.bullishScenario
+        : s.xauAnalysisReport?.intelligence?.tradeSetup?.bearishScenario;
+    if (!baseScenario) {
+      s.pushToast({
+        title: 'Analysis Snapshot Required',
+        message: 'Wait for XAU/USD market analysis to load before sending a plan to Risk Desk.',
+        variant: 'warning',
+      });
+      return false;
+    }
+    const scenario: DirectionalSetupScenario = {
+      ...baseScenario,
+      direction: plan.direction,
+      keyZonePrice: plan.entryPrice,
+      keyZoneLabel: `${plan.orderTypeLabel} (${plan.setupClassificationLabel})`,
+      entryZoneMin: plan.entryZoneMin,
+      entryZoneMax: plan.entryZoneMax,
+      entryReferencePrice: plan.entryPrice,
+      stopLoss: plan.stopLoss,
+      tp1: plan.tp1,
+      tp2: plan.tp2,
+      tp3: plan.tp3,
+      riskDistancePrice: Math.abs(plan.entryPrice - plan.stopLoss),
+      rewardTp1DistancePrice: Math.abs(plan.tp1 - plan.entryPrice),
+      rewardTp2DistancePrice: Math.abs(plan.tp2 - plan.entryPrice),
+      riskRewardTp1: plan.rrTp1,
+      riskRewardTp2: plan.rrTp2,
+      riskRewardTp3: plan.rrTp3,
+      invalidationLevel: plan.invalidationLevel,
+      invalidationReason: plan.invalidationCondition,
+      confirmationRequired: plan.confirmationRequired,
+      obstructingZoneWarning: plan.blockingReasons[0] ?? null,
+      geometryValid: plan.isTechnicallyValid,
+      geometryErrors: [...plan.blockingReasons],
+    };
+    return get().sendSetupToRiskDesk(
+      scenario,
+      `${plan.orderTypeLabel} · ${plan.setupClassificationLabel}`,
+      plan.setupClassification === 'CONFIRMED_SETUP'
+        ? 'READY'
+        : plan.setupClassification === 'INVALIDATED_SETUP'
+          ? 'INVALIDATED'
+          : 'DEVELOPING'
+    );
   },
 
   aiCommentaryCache: {},
@@ -1787,6 +2079,10 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       verifiedSpotRecord: s.instrumentAvailability[symKey] ?? null,
     });
 
+    const resolvedPreviewStrategy: StrategyVersion | null = s.orderGeneratorPreviewStrategyId
+      ? loadStrategyLabStorage().strategies.find((st) => st.id === s.orderGeneratorPreviewStrategyId) ?? null
+      : null;
+
     const payload: XauAnalysisInput = {
       instrument: inst,
       connectionState: s.connectionState,
@@ -1811,6 +2107,9 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
       engineMode: s.intelligenceEngineMode,
       marketSnapshot,
       activeStrategy: s.activeStrategyDeployment,
+      opportunityMode: s.opportunityDetectionMode,
+      externalPendingOrders: s.externalPendingOrders,
+      previewStrategy: resolvedPreviewStrategy,
     };
 
     const runMainThreadFallback = () => {
@@ -1821,6 +2120,10 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
           scenarioLifecycleHistory: appendScenarioTransitions(
             prev.scenarioLifecycleHistory,
             prev.xauAnalysisReport,
+            report
+          ),
+          orderRecommendationJournal: appendOrderRecommendationJournal(
+            prev.orderRecommendationJournal,
             report
           ),
           aiCommentaryCache: buildSyncedNarrativeCache(report),
@@ -1873,6 +2176,10 @@ export const useArgonStore = create<ArgonState>((set, get) => ({
             scenarioLifecycleHistory: appendScenarioTransitions(
               prev.scenarioLifecycleHistory,
               prev.xauAnalysisReport,
+              e.data.report
+            ),
+            orderRecommendationJournal: appendOrderRecommendationJournal(
+              prev.orderRecommendationJournal,
               e.data.report
             ),
             aiCommentaryCache: buildSyncedNarrativeCache(e.data.report),
